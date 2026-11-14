@@ -256,6 +256,54 @@ mod tests {
         assert!(g.tempo_doubt() > 0.9 && g.bar_doubt() > 0.6, "tempo {} bar {}", g.tempo_doubt(), g.bar_doubt());
     }
 
+    /// Real library tracks for the comparison with the deck's `pulse_cli` (DKPRP only: needs the library database and
+    /// the decoder; the dumps are decoded music, never commit them). Writes each track as interleaved float32 (what
+    /// `pulse_cli` reads) and prints DKPRP's Pulse result with the whole-BPM snap off, because `pulse_cli` does not snap:
+    ///   PULSE_DUMP_DIR=<folder> PULSE_DUMP_N=5 cargo test --release -- --ignored dump_library_for_pulse_cli --nocapture
+    /// Then per file: pulse_cli.exe <id>.f32 <rate> 3 0 1 0
+    #[test]
+    #[ignore]
+    fn dump_library_for_pulse_cli() {
+        let dir = std::path::PathBuf::from(std::env::var("PULSE_DUMP_DIR").expect("set PULSE_DUMP_DIR"));
+        let n: i64 = std::env::var("PULSE_DUMP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The analysis test's 174 BPM synthetic track (no copyright): what does the deck's Pulse make of it?
+        let y = crate::testaudio::music(44100, 60.0, 174.0, 0.1, crate::testaudio::A_MINOR);
+        let synth: Vec<u8> = y.iter().flat_map(|v| { let b = v.to_le_bytes(); [b, b].concat() }).collect();
+        std::fs::write(dir.join("synthetic_174.f32"), synth).unwrap();
+        let rows = crate::db::query(
+            "SELECT id, title, path FROM tracks WHERE deleted=0 AND analysed_at IS NOT NULL ORDER BY id LIMIT ?",
+            &[serde_json::json!(n)],
+        )
+        .unwrap();
+        for r in rows {
+            let id = r["id"].as_i64().unwrap();
+            let path = r["path"].as_str().unwrap_or("");
+            let audio = match clubcraft_audio::decode::decode_native(std::path::Path::new(path)) {
+                Ok(a) => a,
+                Err(e) => {
+                    println!("{id}\tSKIP\t{e:?}");
+                    continue;
+                }
+            };
+            let mut bytes = Vec::with_capacity(audio.left.len() * 8);
+            for (l, rr) in audio.left.iter().zip(&audio.right) {
+                bytes.extend_from_slice(&l.to_le_bytes());
+                bytes.extend_from_slice(&rr.to_le_bytes());
+            }
+            let file = dir.join(format!("{id}.f32"));
+            std::fs::write(&file, &bytes).unwrap_or_else(|e| panic!("write {}: {e}", file.display()));
+            let t = std::time::Instant::now();
+            let g = analyse_with(&audio.left, &audio.right, audio.sample_rate, PulseOptions { snap_bpm: 0.0, ..PulseOptions::default() });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            match g {
+                Some(g) => println!("DUMP\t{id}\t{}\t{}\t{:.4}\t{:.4}\t{ms:.0}\t{}", audio.sample_rate, file.display(), g.bpm, g.first_downbeat_s,
+                                    r["title"].as_str().unwrap_or("")),
+                None => println!("DUMP\t{id}\t{}\t{}\tnone\tnone\t{ms:.0}\t{}", audio.sample_rate, file.display(), r["title"].as_str().unwrap_or("")),
+            }
+        }
+    }
+
     #[test]
     fn rejects_empty_and_mismatched_input() {
         assert!(analyse(&[], &[], 22050, 1).is_none());
