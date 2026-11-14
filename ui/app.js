@@ -906,10 +906,12 @@ async function importKind(kind) {
   toast(res.imported ? `Added ${res.imported} tracks. Analysing…` : "Nothing new to add");
   loadTracks(); pollJobs();
 }
-$("#importFolder").addEventListener("click", () => importKind("folder").catch(fail));
+// One way in: the + in the top bar asks "a folder or files?" right under itself.
+$("#importBtn").addEventListener("click", (e) => openMenu(e.currentTarget, [
+  { icon: "folder", label: "A folder…", run: () => importKind("folder").catch(fail) },
+  { icon: "file-plus", label: "Files…", run: () => importKind("files").catch(fail) }]));
 $("#emptyImport").addEventListener("click", () => importKind("folder").catch(fail));
-$("#importFiles").addEventListener("click", () => importKind("files").catch(fail));
-// Files dragged in from Explorer/Finder: web views don't reveal their paths, so point to the buttons.
+// Files dragged in from Explorer/Finder: web views don't reveal their paths, so point to the + button.
 // (The window keeps HTML drag and drop on, which dragging tracks onto playlists needs.)
 const dz = $("#dropZone");
 dz.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); dz.classList.add("drop"); } });
@@ -917,7 +919,7 @@ dz.addEventListener("dragleave", () => dz.classList.remove("drop"));
 dz.addEventListener("drop", (e) => {
   if (!e.dataTransfer.files.length) return;
   e.preventDefault(); dz.classList.remove("drop");
-  toast("Use Add files or Add folder to bring in music", null, true);
+  toast("Use + (Add music) in the top bar to bring in music", null, true);
 });
 
 // ── Track preparation: player, waveform, cues, tags, stems ───────────────────
@@ -1069,8 +1071,16 @@ function renderDetail() {
       t.stems === "failed" ? h("span", { class: "alert-text stem-state" }, "Stems failed") : null);
   }
   const ph = t.phrases, why = issues(t);
-  const keyEl = t.camelot ? h("span", { class: "key", style: `color:${keyColor(t.shifted_camelot || t.camelot)}`,
-      title: `Key ${t.camelot} ${t.musical_key || ""}${t.key_shift ? `, shifted ${fmtShift(t.key_shift)} on the deck` : ""}` },
+  // The key is also the key-shift control: click it for a semitone up or down (the deck plays the track shifted;
+  // the file and the preview here stay as they are).
+  const keyEl = t.camelot ? h("button", { class: "key key-btn", style: `color:${keyColor(t.shifted_camelot || t.camelot)}`, "aria-haspopup": "menu",
+      "aria-label": `Key ${t.shifted_camelot || t.camelot}${t.key_shift ? `, shifted ${fmtShift(t.key_shift)} on the deck` : ""}. Change the key shift`,
+      title: `Key ${t.camelot} ${t.musical_key || ""}${t.key_shift ? `, shifted ${fmtShift(t.key_shift)} on the deck` : ""}. Click to shift it on the deck`,
+      onclick: (e) => openMenu(e.currentTarget, [
+        { head: "Key on the deck (the file is not changed)" },
+        { label: "One semitone up", run: () => keyShiftBy(1), disabled: keyShiftNow(t) >= 12 },
+        { label: "One semitone down", run: () => keyShiftBy(-1), disabled: keyShiftNow(t) <= -12 },
+        keyShiftNow(t) ? { icon: "refresh", label: `As analysed (${t.camelot})`, run: () => keyShiftBy(-keyShiftNow(t)) } : null]) },
     h("b", {}, t.shifted_camelot || t.camelot), h("span", {}, t.shifted_key || t.musical_key || ""), t.key_shift ? h("span", { class: "shift-tag" }, fmtShift(t.key_shift)) : null) : null;
   const gridPill = t.grid ? h("div", { class: "pill-ctl", role: "group", "aria-label": "Beat grid nudge" }, icon("nudge", "ic sm"),
       h("button", { "aria-label": "Earlier by 1 ms ([, Shift for 10 ms)", title: "Earlier by 1 ms ([, Shift+[ for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? -10 : -1) }, "‹"),
@@ -1081,11 +1091,6 @@ function renderDetail() {
         title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
       h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid", onclick: gridReset }, icon("refresh", "ic sm")))
     : h("span", { class: "muted", title: "The beat grid appears after analysis" }, icon("nudge", "ic sm"));
-  const keyPill = h("div", { class: "pill-ctl key", role: "group", "aria-label": "Key shift in semitones: the deck plays the track shifted, the file stays as it is" }, icon("key", "ic sm"),
-    h("button", { "aria-label": "Key down one semitone", title: "One semitone down", onclick: () => keyShiftBy(-1) }, "‹"),
-    h("span", { id: "shiftReadout", "aria-live": "polite", title: "Key shift on the deck (semitones)" }, keyShiftText(t)),
-    h("button", { "aria-label": "Key up one semitone", title: "One semitone up", onclick: () => keyShiftBy(1) }, "›"),
-    keyShiftNow(t) ? h("button", { class: "tb small", "aria-label": "No key shift", title: "No key shift", onclick: () => keyShiftBy(-keyShiftNow(t)) }, icon("x", "ic sm")) : null);
   // Mix in / out: where this track enters and leaves a mix. Analysed by default (hollow), yours once you set them
   // (I / O at the playhead, or a click on the readout to jump there). The card gets them for the deck's autopilot.
   const mixBtn = (k, name, key) => {
@@ -1145,11 +1150,13 @@ function renderDetail() {
         onclick: () => { state.cueEdit = !state.cueEdit; renderDetail(); } }, icon("pencil")),
       state.sel ? h("div", { class: "pill-ctl sel", role: "group", "aria-label": "Selected section" },
         h("span", { class: "sel-text", title: "Drag on the waveform to change it" }, h("b", {}, `${state.sel.bars || "—"} bars`), ` ${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}`),
+        h("button", { class: "tb small", "aria-label": "Move the selection one bar earlier", title: "One bar earlier", onclick: () => nudgeSel(-1) }, "‹"),
+        h("button", { class: "tb small", "aria-label": "Move the selection one bar later", title: "One bar later", onclick: () => nudgeSel(1) }, "›"),
         h("button", { class: "tb small", "aria-pressed": String(!!state.loop), "aria-label": "Loop this section", title: "Loop this section (L)", onclick: toggleLoop }, icon("repeat", "ic sm")),
         h("button", { class: "tb small", "aria-label": "Save as a loop", title: "Save as a loop (a memory cue with an end: the card carries it as a loop)", onclick: saveLoop }, icon("plus", "ic sm")),
         h("button", { class: "tb small", "aria-label": "Make stems for this section only", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, icon("deck", "ic sm")),
         h("button", { class: "tb small", "aria-label": "Clear the selection", title: "Clear (Esc)", onclick: () => setSel(null) }, icon("x", "ic sm"))) : null,
-      mixPill, gridPill, keyPill, stemsCtl, practiceButton(),
+      mixPill, gridPill, stemsCtl, practiceButton(),
       h("span", { class: "spacer" }),
       h("span", { class: "zoom", role: "group", "aria-label": "Waveform zoom" },
         h("button", { "aria-label": "Zoom out", title: "Zoom out", onclick: () => zoomWave(0.5) }, "−"),
@@ -1290,6 +1297,24 @@ function snapSel(aMs, bMs) {
   const bars = SECTION_BARS.reduce((best, n) => (Math.abs(n - want) < Math.abs(best - want) ? n : best), SECTION_BARS[0]);
   const a = barStartMs(g, start), b = Math.min(dur, barStartMs(g, start + bars));
   return b - a < bar ? null : { start_ms: Math.round(a), end_ms: Math.round(b), bars, start_bar: start };
+}
+// A drag selects what was dragged over: both ends go to the nearest bar line, any length (chips keep phrase lengths).
+function dragSel(aMs, bMs) {
+  const t = state.current, g = effectiveGrid(t);
+  if (!t || !g || !g.period_ms) return null;
+  const bar = bpb(g) * g.period_ms, dur = (t.duration || 0) * 1000;
+  const barAt = (ms) => Math.round((ms - barStartMs(g, 0)) / bar);
+  const start = barAt(Math.min(aMs, bMs)), bars = Math.max(1, barAt(Math.max(aMs, bMs)) - start);
+  const a = Math.max(0, barStartMs(g, start)), b = Math.min(dur, barStartMs(g, start + bars));
+  return b - a < bar / 2 ? null : { start_ms: Math.round(a), end_ms: Math.round(b), bars, start_bar: start };
+}
+// Move the selection one bar earlier or later, keeping its length.
+function nudgeSel(d) {
+  const t = state.current, g = effectiveGrid(t), sel = state.sel;
+  if (!sel || !g?.period_ms) return;
+  const bar = bpb(g) * g.period_ms * d, dur = (t.duration || 0) * 1000;
+  if (sel.start_ms + bar < 0 || sel.end_ms + bar > dur) return;
+  setSel({ ...sel, start_ms: Math.round(sel.start_ms + bar), end_ms: Math.round(sel.end_ms + bar), start_bar: sel.start_bar != null ? sel.start_bar + d : sel.start_bar });
 }
 function setSel(sel) {
   state.sel = sel;
@@ -1461,17 +1486,11 @@ async function saveGrid() {
 // drive in POCKETDECK/analysis (docs/DECK_KEY_SHIFT.md); the audio file is not changed and nothing plays here.
 const fmtShift = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${Math.abs(n)}`;
 const keyShiftNow = (t) => (state.keyPending?.id === t.id ? state.keyPending.n : t.key_shift || 0);
-const keyShiftText = (t) => {
-  const n = keyShiftNow(t);
-  const to = state.keyPending ? "" : t.shifted_camelot ? ` → ${t.shifted_camelot} ${t.shifted_key}` : "";
-  return `${fmtShift(n)}${to}`;
-};
 function keyShiftBy(d) {
   const t = state.current;
   if (!t) return;
   const n = Math.max(-12, Math.min(12, keyShiftNow(t) + d));
   state.keyPending = { id: t.id, n };
-  const r = $("#shiftReadout"); if (r) r.textContent = keyShiftText(t);
   clearTimeout(state.keyT); state.keyT = setTimeout(() => saveKeyShift().catch(fail), 600);   // one saved edit per burst of clicks
 }
 async function saveKeyShift() {
@@ -1745,9 +1764,9 @@ function buildWaves() {
       dragToSeek: true, cursorColor: PLAYHEAD, overlayColor: "rgba(255,255,255,.12)" })] });
   state.ws.on("ready", syncMarkers);
   state.ws.on("dblclick", (rx) => nextHotCueAt(rx * w.duration));
-  // Drag on the full mix selects a section, snapped to the phrase grid (a click still seeks).
+  // Drag on the full mix selects that section, its ends on bar lines (a click still seeks).
   state.ws.once("ready", () => state.regions.enableDragSelection({ color: withAlpha(cssVar("--accent") || "#f0574c", 0.22), drag: false, resize: false }));
-  state.regions.on("region-created", (r) => { if (r.id.startsWith("x-")) return; const sel = snapSel(r.start * 1000, r.end * 1000); r.remove(); if (sel) setSel(sel); });
+  state.regions.on("region-created", (r) => { if (r.id.startsWith("x-")) return; const sel = dragSel(r.start * 1000, r.end * 1000); r.remove(); if (sel) setSel(sel); });
   waveBox.append(h("span", { class: "lane-tip" }, "FULL MIX"));
   const overviewRow = () => { waveStack.append(h("span", { class: "wlabel", style: "color:#8a8a90", title: "Overview" }, h("i")), overviewBox); overviewBox.append(h("span", { class: "lane-tip" }, "OVERVIEW")); markActiveLane(); };
   if (!state.stemPeaks) return overviewRow();
@@ -1947,7 +1966,11 @@ function setCardOpen(on) {
   if (on) loadExport().catch(() => {});
   window.dispatchEvent(new Event("resize"));
 }
-$("#cardBtn").addEventListener("click", () => setCardOpen($(".app").classList.contains("no-card")));
+// From Settings or the Deck view the card isn't on screen: the button then goes to the library with the card open.
+$("#cardBtn").addEventListener("click", () => {
+  if (!$("#view-library").classList.contains("active")) return showView("export");
+  setCardOpen($(".app").classList.contains("no-card"));
+});
 function renderCardCount() { $("#cardCount").textContent = exp.root && exp.plan?.tracks ? String(exp.plan.tracks) : ""; }
 // A rekordbox library we didn't write is never overwritten. Merging into it isn't built yet.
 function foreignLibrary(why) {

@@ -400,6 +400,8 @@ td.lufs { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12
 .tp-artist { font-size: 14px; color: var(--ink-2); }
 .tp-meta { display: flex; align-items: center; gap: 22px; font-size: 15px; font-variant-numeric: tabular-nums; flex: none; }
 .tp-meta .key { font-weight: 600; }
+.tp-meta .key-btn { border: 0; background: none; padding: 2px 6px; margin: 0 -6px; height: auto; font: inherit; font-weight: 600; border-radius: 6px; cursor: pointer; }
+.tp-meta .key-btn:hover { background: var(--surface-2); }
 .tp-meta .mood-sel { font-size: 13px; height: 34px; border-radius: 17px; padding: 0 10px; background: var(--surface); border-color: var(--line); }
 .tp-meta .mood { font-size: 14px; }
 .tp-meta .ebars { height: 16px; }
@@ -445,10 +447,7 @@ td.lufs { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12
 .pill-ctl > .ic { color: var(--ink-3); margin: 0 2px; }
 .pill-ctl button { border: 0; background: none; width: 30px; height: 30px; padding: 0; justify-content: center; font-size: 16px; border-radius: 50%; }
 .pill-ctl button:hover { background: var(--surface-2); }
-.pill-ctl .sig { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 0 6px; }
-.pill-ctl .sig.edited { color: var(--accent-text); }
 .pill-ctl span { font-size: 12.5px; color: var(--ink-2); padding: 0 2px; font-variant-numeric: tabular-nums; min-width: 56px; text-align: center; }
-.pill-ctl.key span { min-width: 92px; }
 .solos { display: inline-flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; border: 1px solid var(--line); background: var(--surface); border-radius: 20px; }
 .solo { width: 28px; height: 28px; border-radius: 50%; border: 0; background: transparent; padding: 0; justify-content: center; }
 .solo i { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }

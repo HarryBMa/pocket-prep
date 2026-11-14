@@ -13,7 +13,7 @@ Ocean Drive were used for tests and may look odd. Anything marked *seeded* was p
 
 ## 0. First look
 - [ ] **Brand** (Both): top-left shows the waveform mark and **DKPRP** in Fugaz One (a chunky italic face). Dark and light theme (sun/moon button). Narrow the window below 1100 px: only the mark stays.
-- [ ] **One bar** (Both): search, playlists button, jobs ring, deck pill, card button, add files, `+` import, theme, settings. No sidebar.
+- [ ] **One bar** (Both): search, playlists button, jobs ring, deck pill, card button, `+` add music (asks: a folder or files), theme, settings. No sidebar. The card button works from Settings and the Deck view too (it returns to the library with the card open).
 - [ ] **Theme** (Both): the theme button switches dark/light and it survives a reload.
 - [ ] **Search** (Both): press `/`, type "drive": the list narrows to Midnight Drive and Ocean Drive. Clear it.
 
@@ -49,9 +49,9 @@ Ocean Drive were used for tests and may look odd. Anything marked *seeded* was p
 - [ ] **Mix in / out** (Both): `I` and `O` set the points at the playhead (beat-snapped); the pill shows IN / OUT; the circular arrow goes back to the analysed points.
 - [ ] **Beat grid** (Both): the nudge pill moves the grid in 1 ms steps (`[` `]`; Shift for 10 ms); **+1** moves the bar start; ✓ confirms the grid; the circular arrow resets.
 - [ ] **Time signature** (Both): the `4/4` button in the grid pill cycles 4/4, 3/4, 6/4, back to the analysis. The downbeat lines and bar numbers follow. Rising Sun and Parallel Lines were detected as 3/4 (synthetic accents).
-- [ ] **Key shift** (Both): the key pill shifts the deck's key by semitones; the Camelot code updates.
+- [ ] **Key shift** (Both): click the key next to the BPM: a menu shifts the deck's key a semitone up or down, or back to the analysed key; the Camelot code updates. Nothing changes in the sound here: the shift is for the deck.
 - [ ] **Phrase strip and sections** (Both): chips under the waveform (Drop 32, Instrumental 32, Chorus 16 *seeded*, Verse 8 *seeded*): click one to select it.
-- [ ] **Drag a selection** (Both): drag on the full-mix lane: it snaps to bars (4, 8, 16, 32, 64). Esc clears it.
+- [ ] **Drag a selection** (Both): drag on the full-mix lane: what you dragged over is selected, both ends on the nearest bar line, any length. The ‹ › buttons on the selection pill move it one bar. Esc clears it.
 - [ ] **Loop** (Both): with a selection press `L` or the loop button: playback loops. **+** saves it as a loop (a memory cue with an end). Delete it with the × on its chip.
 - [ ] **Stems for the selection** (Your PC): the stems button on the selection pill makes stems for that range only.
 - [ ] **Details** (Both): the ⓘ button.

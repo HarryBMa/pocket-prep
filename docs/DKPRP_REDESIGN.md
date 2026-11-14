@@ -11,7 +11,7 @@ server (`src/server.rs`, axum) embeds `ui/` with rust-embed and serves `/api/*` 
 
 **DOM integration points used by app.js** (all kept):
 `#tracks` (+ `tbody`), `#contextActions`, `#detail`, `#empty`, `#emptyImport`, `#search`,
-`#importFiles`, `#importFolder`, `#dropZone`, `#tree`, `#allCount`, `#newPlaylist`, `#newFolder`,
+`#importBtn` (was `#importFiles` + `#importFolder` until the 0.8 distill pass), `#dropZone`, `#tree`, `#allCount`, `#newPlaylist`, `#newFolder`,
 `#drives`, `#refreshDrives`, `#allDrives`, `input[name=scope]`, `#exportPlaylists`, `#includeStems`,
 `#plan`, `#doExport`, `#exportJob`, `#deckStatus`, `#deckRefresh`, `#otaPick`, `#otaFile`, `#otaJob`,
 `#ports`, `#buildDir`, `#flashBtn`, `#flashJob`, `#settingsForm` (named fields `auto_analyse`,
