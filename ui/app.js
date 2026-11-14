@@ -900,8 +900,9 @@ $("#search").addEventListener("input", () => { clearTimeout(state.searchT); stat
 
 // Dragging tracks: onto a playlist, or up and down inside one. Done with the pointer, not HTML drag and drop: the
 // desktop window hands HTML drag and drop to the OS so that files and folders can be dropped in (see dkprpDrop).
-const DROPS = new WeakMap();   // element -> what to do with the dropped track ids
-function dropTarget(el, onIds) { DROPS.set(el, onIds); }
+// (A function with its own map, not a const up here: playlists register themselves before this line has run.)
+function dropTarget(el, onIds) { (dropTarget.map ||= new WeakMap()).set(el, onIds); }
+const DROPS = { has: (el) => !!dropTarget.map?.has(el), get: (el) => dropTarget.map.get(el) };
 let tdrag = null, tdragEnded = 0;
 function trackDragArm(e, id, reorderOk) {
   if (e.button !== 0 || e.target.closest("input, select, button, a")) return;
