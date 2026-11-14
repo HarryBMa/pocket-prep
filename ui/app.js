@@ -351,8 +351,28 @@ function findDuplicates() {
 // track list already knows. "Convert for the deck" makes a copy the deck can play and clears the first one.
 // A lossy file under 192 kbps (the export's dry run says the same).
 const lowBitrate = (t) => /\.(mp3|m4a|aac|ogg|opus)$/i.test(t.path || "") && t.bitrate > 0 && t.bitrate < 192;
+// Pulse's two confidence numbers (analysis: pulse.tempo_doubt / bar_doubt, chances 0-1, fitted for model p13 on
+// tracks it never trained on). At 0.35 the tempo flag marks about 1 track in 25 (a quarter of the wrong tempos; half
+// of the flagged ones are wrong) and the bar-line flag about 1 in 9 (almost half of the wrong bar lines).
+const GRID_DOUBT = { tempo: 0.35, bar: 0.35 };
+// What may be wrong with the analysed grid, short (for the ready ring) and long (for the needs-attention list).
+// Nothing once the DJ confirmed the grid by ear or nudged it. The doubts describe Pulse's grid, so they count only
+// when Pulse's grid is the one used.
+function gridDoubts(t) {
+  if (!t.analysed_at || t.grid_ok_at || t.grid_offset_ms || t.downbeat_shift) return [];
+  const out = [], pct = (x) => Math.round(x * 100);
+  if (t.grid_source === "pulse" && t.tempo_doubt >= GRID_DOUBT.tempo)
+    out.push({ short: "tempo may be double or half", long: `Tempo may be double or half (Pulse: ${pct(t.tempo_doubt)} % chance): check the BPM by ear` });
+  if (t.grid_source === "pulse" && t.bar_doubt >= GRID_DOUBT.bar)
+    out.push({ short: "beat 1 may be in the wrong place", long: `Beat 1 may be in the wrong place (Pulse: ${pct(t.bar_doubt)} % chance): check the bar line` });
+  let d = null;
+  try { d = t.grid_disagreement ? (typeof t.grid_disagreement === "string" ? JSON.parse(t.grid_disagreement) : t.grid_disagreement) : null; } catch {}
+  if (d) out.push({ short: "Pulse and ClubCraft disagree on the tempo",
+    long: `Pulse and ClubCraft disagree on the tempo (${fmtBpm(d.pulse_bpm)} vs ${fmtBpm(d.clubcraft_bpm)} BPM): ClubCraft's grid is used` });
+  return out;
+}
 function issues(t) {
-  const out = [];
+  const out = gridDoubts(t).map((x) => x.long);
   if (t.lead_s > 2) out.push(`Starts with ${Math.round(t.lead_s)} s of near silence`);
   if (t.tail_s > 6) out.push(`Ends with ${Math.round(t.tail_s)} s of near silence (an autopilot mix would wait for it)`);
   if (t.file_missing) out.push("File not found: it was moved, renamed or its drive is not connected");
@@ -407,7 +427,8 @@ function readiness(t) {
   out.push(aj?.status === "running" ? seg("analysed", "busy", `Analysing ${Math.round(aj.progress * 100)}%`) : aj?.status === "queued" ? seg("analysed", "busy", "Queued for analysis")
     : t.analysed_at ? seg("analysed", "ok", "Analysed") : seg("analysed", "todo", "Not analysed"));
   const gridChecked = t.grid_ok_at || t.grid_offset_ms || t.downbeat_shift;
-  out.push(!t.analysed_at ? seg("grid", "na", "Beat grid: after analysis") : gridChecked ? seg("grid", "ok", "Beat grid confirmed") : seg("grid", "todo", "Beat grid not confirmed by ear (open the track: ✓ or nudge)"));
+  out.push(!t.analysed_at ? seg("grid", "na", "Beat grid: after analysis") : gridChecked ? seg("grid", "ok", "Beat grid confirmed") : seg("grid", "todo", gridDoubts(t).length
+    ? `Beat grid not confirmed by ear (${gridDoubts(t).map((x) => x.short).join("; ")})` : "Beat grid not confirmed by ear (open the track: ✓ or nudge)"));
   out.push(t.hot_cues ? seg("cues", "ok", `${plural(t.hot_cues, "hot cue")}`) : t.analysed_at ? seg("cues", "todo", "No hot cues") : seg("cues", "na", "Cues: after analysis"));
   const q = stemQuality(t);
   const stemsDone = q?.grade === "poor" ? seg("stems", "bad", `Stems are poor: ${q.notes[0] || "don't rely on them live"}`) : q?.grade === "usable" ? seg("stems", "ok", `Stems usable (${q.notes[0] || "see the track"})`) : seg("stems", "ok", "Stems ready");

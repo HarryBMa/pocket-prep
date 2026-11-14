@@ -560,6 +560,9 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
                           a["duration_ms"].as_f64().map(|d| d / 1000.0), a["analysed_at"].as_f64(),
                           a["mood_features"].to_string(), emb, track_id])?;
         c.execute("UPDATE tracks SET lufs=?, lead_s=?, tail_s=?, clip_pct=? WHERE id=?", params![a["loudness_lufs"].as_f64(), lead_s, tail_s, clip, track_id])?;
+        let dis = (!a["grid_disagreement"].is_null()).then(|| a["grid_disagreement"].to_string());
+        c.execute("UPDATE tracks SET grid_source=?, grid_disagreement=?, tempo_doubt=?, bar_doubt=? WHERE id=?",
+                  params![a["grid_source"].as_str(), dis, a["pulse"]["tempo_doubt"].as_f64(), a["pulse"]["bar_doubt"].as_f64(), track_id])?;
         mood::refresh(c)?;
         // Place automatic cues only if the user hasn't set any.
         let user: Option<i64> = c.query_row("SELECT 1 FROM cues WHERE track_id=? AND auto=0", [track_id], |r| r.get(0)).ok();

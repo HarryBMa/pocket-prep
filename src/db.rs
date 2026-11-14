@@ -101,7 +101,11 @@ pub fn conn() -> MutexGuard<'static, Connection> {
                             // beats_per_bar: the time signature's beats (3 or 4 from the analysis, or the DJ's choice, 2-12).
                             ("beats_per_bar", "INTEGER"),
                             // practice: JSON of what the DJ set in the practice panel (tempo, transpose, click, stem mixer); NULL = defaults.
-                            ("practice", "TEXT")] {
+                            ("practice", "TEXT"),
+                            // grid_source: "pulse" | "clubcraft"; grid_disagreement: JSON {pulse_bpm, clubcraft_bpm, ratio} when
+                            // the two trackers disagreed on the tempo; tempo_doubt / bar_doubt: Pulse's chance (0-1) that its
+                            // tempo / bar line is wrong (pulse.rs). All from the analysis.
+                            ("grid_source", "TEXT"), ("grid_disagreement", "TEXT"), ("tempo_doubt", "REAL"), ("bar_doubt", "REAL")] {
             let has: bool = c.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name=?").unwrap()
                 .exists([col]).unwrap();
             if !has {
