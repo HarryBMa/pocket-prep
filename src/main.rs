@@ -21,6 +21,7 @@ mod library;
 mod meter;
 mod models;
 mod player;
+mod pulse;
 mod mood;
 mod quality;
 mod roformer;
