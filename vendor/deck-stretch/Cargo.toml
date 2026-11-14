@@ -1,0 +1,15 @@
+[package]
+name = "deck-stretch"
+version = "0.2.0"
+description = "DECK001's time-stretch and key-shift engine (a C port of Signalsmith Stretch with an exact key shift), built from C with cc"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+links = "deckstretch"
+publish = false
+include = ["Cargo.toml", "build.rs", "src/**", "csrc/**", "tests/**", "examples/**", "README.md", "LICENSE", "SOURCES.txt"]
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"

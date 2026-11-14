@@ -11,7 +11,7 @@ use crate::click::{
 };
 use crate::limiter::Limiter;
 use crate::mixer::{MAX_BLOCK, Voice};
-use crate::stretch::{MAX_SEMITONES, MAX_TEMPO, MIN_TEMPO, Stretcher, VocalShift};
+use crate::stretch::{MAX_SEMITONES, MAX_TEMPO, MIN_TEMPO, StretchEngine, Stretcher, VocalShift};
 use crate::{AtomicF32, Beats, Song};
 
 /// How long pause and resume fade, in seconds. Avoids clicks.
@@ -94,6 +94,10 @@ struct Shared {
     /// How vocal tracks are transposed: see [`VocalShift`].
     vocal_formants: AtomicBool,
     vocal_tonality_limit: AtomicBool,
+    /// The deck engine is asked for ([`StretchEngine::Deck`]), and whether it is the one
+    /// playing (it falls back to Signalsmith outside its ranges).
+    deck_engine: AtomicBool,
+    deck_active: AtomicBool,
     /// A-B loop as `start << 32 | end` in frames, 0 when off. One atomic so the audio
     /// thread never sees the start of one loop with the end of another.
     looped: AtomicU64,
@@ -394,6 +398,30 @@ impl Engine {
             .store(tonality_limit, Ordering::Relaxed);
     }
 
+    /// The time-stretch engine to play with. [`StretchEngine::Deck`] plays what DECK001
+    /// plays and falls back to Signalsmith by itself when the tempo is outside 50 % to
+    /// 200 %, the transposition beyond ±12 semitones, or the vocal options are on.
+    pub fn set_stretch_engine(&self, engine: StretchEngine) {
+        self.shared
+            .deck_engine
+            .store(engine == StretchEngine::Deck, Ordering::Relaxed);
+    }
+
+    /// The engine asked for with [`Engine::set_stretch_engine`].
+    pub fn stretch_engine(&self) -> StretchEngine {
+        if self.shared.deck_engine.load(Ordering::Relaxed) {
+            StretchEngine::Deck
+        } else {
+            StretchEngine::Signalsmith
+        }
+    }
+
+    /// Whether the deck engine is the one playing now (it was asked for and the settings
+    /// are within its ranges). Follows a change within one audio callback.
+    pub fn deck_engine_active(&self) -> bool {
+        self.shared.deck_active.load(Ordering::Relaxed)
+    }
+
     /// Loops playback between two frames, or plays straight through with `None`.
     /// Loops shorter than [`MIN_LOOP_SECS`] are ignored.
     pub fn set_loop(&self, range: Option<Range<usize>>) {
@@ -560,6 +588,24 @@ impl CallbackState {
             packed => Some((packed >> 32) as usize..(packed & 0xffff_ffff) as usize),
         };
         let channels = self.channels;
+
+        // The engine for these settings. A switch starts the other engine at the position
+        // being heard: it begins empty and has another latency.
+        let requested = if self.shared.deck_engine.load(Ordering::Relaxed) {
+            StretchEngine::Deck
+        } else {
+            StretchEngine::Signalsmith
+        };
+        let engine = requested.effective(tempo, semitones, vocal);
+        if engine != self.stretcher.engine() {
+            self.stretcher.set_engine(engine);
+            self.stretcher.set_transposition(semitones, vocal);
+            let target = self.shared.position.load(Ordering::Relaxed) as usize;
+            self.seek(target);
+        }
+        self.shared
+            .deck_active
+            .store(engine == StretchEngine::Deck, Ordering::Relaxed);
 
         // Resuming from silence: the stretcher still holds about 120 ms of the mix from
         // before the pause, with the mute, solo and faders of then. Start over from the
@@ -877,5 +923,47 @@ mod tests {
         state.shared.playing.store(true, Ordering::Relaxed);
         let leak = peak(&mut state, 30);
         assert!(leak < 1e-3, "the old mix leaked through: peak {leak}");
+    }
+
+    #[test]
+    fn deck_engine_plays_and_falls_back_without_a_gap() {
+        let (mut state, _) = callback();
+        // Quietest 256-frame block, skipping the 10 ms fade-in at the start of playback.
+        let level = |left: &[f32]| {
+            left.chunks(256)
+                .skip(2)
+                .map(|b| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt())
+                .fold(f32::MAX, f32::min)
+        };
+        let deck = |state: &CallbackState| state.shared.deck_active.load(Ordering::Relaxed);
+
+        state.shared.deck_engine.store(true, Ordering::Relaxed);
+        let left = record(&mut state, 40);
+        assert!(deck(&state) && state.stretcher.engine() == StretchEngine::Deck);
+        // The sine (rms 0.35) once faded in: no gap after the switch.
+        assert!(level(&left) > 0.25, "quietest block {}", level(&left));
+        let position = state.shared.position.load(Ordering::Relaxed) as i64;
+        assert!((position - 40 * 256).abs() < 1000, "position {position}");
+
+        // Below 50 % the deck engine cannot play: Signalsmith takes over, and back again.
+        state.shared.tempo.store(0.3);
+        let left = record(&mut state, 20);
+        assert!(!deck(&state) && state.stretcher.engine() == StretchEngine::Signalsmith);
+        // Only that sound goes on: below 50 % Signalsmith's own output level is not steady (on a lone
+        // sine its quietest block ranges from 0.03 to 0.33 between runs at 30 %, with Signalsmith
+        // alone too), so its level is not what this test checks.
+        let later = &left[10 * 256..];
+        let rms = (later.iter().map(|s| s * s).sum::<f32>() / later.len() as f32).sqrt();
+        assert!(rms > 0.1, "after falling back: rms {rms}");
+        state.shared.tempo.store(1.0);
+        state.shared.semitones.store(3.0);
+        let left = record(&mut state, 20);
+        assert!(deck(&state));
+        assert!(level(&left) > 0.25, "after switching back: quietest block {}", level(&left));
+
+        // Formant correction is Signalsmith's alone.
+        state.shared.vocal_formants.store(true, Ordering::Relaxed);
+        record(&mut state, 2);
+        assert!(!deck(&state));
     }
 }

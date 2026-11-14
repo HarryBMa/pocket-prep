@@ -115,9 +115,16 @@ function buildPractice() {
   PRACTICE.binds.push({ el: semiOut, get: (x) => { const n = Math.round(x.semitones - PRACTICE.ks); return (n > 0 ? "+" : "") + n + " st"; }, set: (v) => { semiOut.textContent = v; } });
   const reset = (what) => h("button", { class: "tb small", "aria-label": `Reset ${what}`, title: `Reset ${what}`, onclick: () => player.set(what === "tempo" ? { tempo: 1 } : { semitones: PRACTICE.ks }) }, icon("refresh", "ic sm"));
   const step = (d) => h("button", { class: "tb small", "aria-label": `Tempo ${d > 0 ? "+" : "−"}5 %`, title: `${d > 0 ? "+" : "−"}5 %`, onclick: () => player.set({ tempo: Math.max(0.25, Math.min(2, Math.round((player.snap.tempo + d * 0.05) * 100) / 100)) }) }, d > 0 ? "+5" : "−5");
+  // The engine: CLAMP // 001 (deck-stretch) plays what the deck plays; the server falls back to Signalsmith outside its ranges.
+  const engine = bind(h("select", { "aria-label": "Time-stretch engine", title: "CLAMP // 001: the deck's own engine, the key shift as the deck plays it. Signalsmith: 25 % tempo and formant correction.",
+    onchange: (e) => player.set({ engine: e.target.value }) }, h("option", { value: "deck" }, "CLAMP // 001"), h("option", { value: "signalsmith" }, "Signalsmith")), (x) => x.engine);
+  const engineNote = h("output", { class: "pr-note" });
+  PRACTICE.binds.push({ el: engineNote, get: (x) => (x.engine === "deck" && !x.deck_engine_active
+    ? "Playing with Signalsmith for now: CLAMP // 001 runs at 50-200 % tempo and up to ±12 semitones, without the vocal options." : ""), set: (v) => { engineNote.textContent = v; } });
   const sec1 = h("section", {}, h("h4", {}, "Tempo and key"),
     row("Tempo", step(-1), tempo, step(1), tempoOut, reset("tempo")),
     row("Transpose", semi, semiOut, reset("transpose")),
+    row("Engine", engine), engineNote,
     t?.camelot ? h("div", { class: "pr-note" }, `${t.shifted_camelot || t.camelot} as the deck plays it, and as you hear it here. Practice transposing comes on top, only for listening: it is not written to the card.`) : null);
 
   // Click

@@ -9,7 +9,10 @@
 //! the stems as a mixer (volume, pan, mute, solo, offset per stem), an A-B loop done by the engine itself, a metronome
 //! on the track's beat grid with a count-in, a limiter on the output, and the choice of output device.
 //!
-//! Signal path (all in the engine): stems -> mixer -> tempo and pitch (Signalsmith Stretch) -> master -> limiter -> click.
+//! Signal path (all in the engine): stems -> mixer -> tempo and pitch -> master -> limiter -> click. Tempo and pitch
+//! run on CLAMP // 001, DECK001's own engine (the deck-stretch crate, vendor/deck-stretch), so the key shift sounds as the deck will play it;
+//! the engine falls back to Signalsmith Stretch by itself below 50 % tempo, beyond ±12 semitones and when the vocal
+//! keeps its formants. `engine: "signalsmith"` asks for Signalsmith throughout.
 //!
 //! `POCKET_PREP_NULL_AUDIO=1` runs the same engine with no sound card (tests, machines without one), see
 //! `Engine::start_null`. When no device can be opened the snapshot says `available: false` and the UI keeps using the
@@ -24,7 +27,7 @@ use anyhow::{anyhow, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use watershed_audio::{
-    output_devices, Beats, ClickChannels, ClickSound, Engine, Song, MAX_SEMITONES, MAX_TEMPO, MIN_TEMPO,
+    output_devices, Beats, ClickChannels, ClickSound, Engine, Song, StretchEngine, MAX_SEMITONES, MAX_TEMPO, MIN_TEMPO,
 };
 
 use crate::{db, stems, vocals};
@@ -65,6 +68,10 @@ pub struct Snapshot {
     pub click: Value,
     pub vocal_formants: bool,
     pub vocal_tonality_limit: bool,
+    /// The time-stretch engine asked for: "deck" (CLAMP // 001, as DECK001 plays) or "signalsmith".
+    pub engine: &'static str,
+    /// The deck engine is the one playing now (false while it falls back to Signalsmith).
+    pub deck_engine_active: bool,
     pub stems: Vec<StemState>,
     pub xruns: u64,
     /// The device changed under us: the song must be loaded again (its sample rate may differ).
@@ -81,7 +88,8 @@ impl Default for Snapshot {
             available: false, error: None, device: None, track_id: None, stems_loaded: false, playing: false, counting_in: false,
             position_ms: 0.0, duration_ms: 0.0, rate: 0, tempo: 1.0, semitones: 0.0, gain: 1.0, loop_ms: None,
             click: json!({"on": false, "count_in": false, "gain": 0.5, "sound": "click", "channels": "both", "beats": false}),
-            vocal_formants: false, vocal_tonality_limit: false, stems: vec![], xruns: 0, needs_reload: false, null_peak: 0.0, revision: 0,
+            vocal_formants: false, vocal_tonality_limit: false, engine: "deck", deck_engine_active: false, stems: vec![], xruns: 0,
+            needs_reload: false, null_peak: 0.0, revision: 0,
         }
     }
 }
@@ -104,6 +112,8 @@ struct Core {
     has_beats: bool,
     vocal_formants: bool,
     vocal_tonality_limit: bool,
+    /// Play with CLAMP // 001 (true) or Signalsmith throughout.
+    deck_engine: bool,
     needs_reload: bool,
     revision: u64,
     notified: Arc<AtomicBool>,
@@ -137,6 +147,7 @@ impl Core {
         e.set_click_sound(self.click_sound);
         e.set_click_channels(self.click_channels);
         e.set_vocal_shift(self.vocal_formants, self.vocal_tonality_limit);
+        e.set_stretch_engine(if self.deck_engine { StretchEngine::Deck } else { StretchEngine::Signalsmith });
     }
 
     fn publish(&mut self) {
@@ -155,6 +166,7 @@ impl Core {
             s.gain = e.master_gain();
             s.xruns = e.xruns();
             s.null_peak = e.null_peak();
+            s.deck_engine_active = e.deck_engine_active();
             if let Some(song) = e.song() {
                 s.track_id = self.track_id;
                 s.stems_loaded = self.stems_loaded;
@@ -168,6 +180,7 @@ impl Core {
         s.loop_ms = self.loop_ms;
         s.vocal_formants = self.vocal_formants;
         s.vocal_tonality_limit = self.vocal_tonality_limit;
+        s.engine = if self.deck_engine { "deck" } else { "signalsmith" };
         s.click = json!({
             "on": self.click_on, "count_in": self.count_in, "gain": self.click_gain, "beats": self.has_beats,
             "sound": match self.click_sound { ClickSound::Click => "click", ClickSound::Metronome => "metronome", ClickSound::Wood => "wood" },
@@ -209,7 +222,7 @@ pub fn player() -> &'static Player {
         let mut core = Core {
             engine: None, device_id: None, error: None, track_id: None, stems_loaded: false, loop_ms: None, click_on: false, count_in: false,
             click_gain: 0.5, click_sound: ClickSound::Click, click_channels: ClickChannels::Both, has_beats: false,
-            vocal_formants: false, vocal_tonality_limit: false, needs_reload: false, revision: 0,
+            vocal_formants: false, vocal_tonality_limit: false, deck_engine: true, needs_reload: false, revision: 0,
             notified: Arc::new(AtomicBool::new(false)), snap: snap.clone(),
         };
         std::thread::Builder::new().name("player".into()).spawn(move || loop {
@@ -297,6 +310,8 @@ pub enum Command {
     Loop(Option<[f64; 2]>),
     Click { on: Option<bool>, count_in: Option<bool>, gain: Option<f32>, sound: Option<String>, channels: Option<String> },
     VocalShift { formants: bool, tonality_limit: bool },
+    /// Time-stretch engine: CLAMP // 001 (true) or Signalsmith.
+    StretchEngine { deck: bool },
     Stem { name: String, gain: Option<f32>, pan: Option<f32>, mute: Option<bool>, solo: Option<bool>, pitch_lock: Option<bool>, offset_ms: Option<f64> },
 }
 
@@ -339,6 +354,10 @@ impl Core {
             Command::VocalShift { formants, tonality_limit } => {
                 self.vocal_formants = formants;
                 self.vocal_tonality_limit = tonality_limit;
+                self.apply_settings(self.engine.as_ref().unwrap());
+            }
+            Command::StretchEngine { deck } => {
+                self.deck_engine = deck;
                 self.apply_settings(self.engine.as_ref().unwrap());
             }
             Command::Stem { name, gain, pan, mute, solo, pitch_lock, offset_ms } => {
@@ -480,6 +499,17 @@ mod tests {
         let s = wait_for("the count-in", |s| s.counting_in);
         assert!(s.click["count_in"].as_bool().unwrap() && s.click["beats"].as_bool().unwrap());
         wait_for("the song after the count-in", |s| s.playing && !s.counting_in && s.position_ms > 4000.0);
+
+        // The deck engine plays by default; Signalsmith takes over below 50 % tempo and when asked for.
+        wait_for("the deck engine", |s| s.engine == "deck" && s.deck_engine_active);
+        p.command(Command::Tempo(0.4)).unwrap();
+        wait_for("Signalsmith below 50 %", |s| s.playing && !s.deck_engine_active);
+        p.command(Command::Tempo(1.0)).unwrap();
+        wait_for("the deck engine again", |s| s.deck_engine_active && s.null_peak > 0.1);
+        p.command(Command::StretchEngine { deck: false }).unwrap();
+        wait_for("Signalsmith on request", |s| s.engine == "signalsmith" && !s.deck_engine_active);
+        p.command(Command::StretchEngine { deck: true }).unwrap();
+        wait_for("the deck engine on request", |s| s.engine == "deck" && s.deck_engine_active);
 
         // Bad input is refused.
         assert!(p.command(Command::Stem { name: "nope".into(), gain: Some(1.0), pan: None, mute: None, solo: None, pitch_lock: None, offset_ms: None }).is_err());

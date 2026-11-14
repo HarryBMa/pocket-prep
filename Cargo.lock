@@ -3038,6 +3038,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-stretch"
+version = "0.2.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "defmt"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10843,6 +10850,7 @@ name = "watershed-audio"
 version = "0.1.1"
 dependencies = [
  "cpal",
+ "deck-stretch",
  "log",
  "rtrb",
  "signalsmith-stretch",

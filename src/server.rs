@@ -404,7 +404,8 @@ async fn player_seek(Json(b): Json<Value>) -> R {
     player_cmd(player::Command::SeekMs(b["ms"].as_f64().unwrap_or(0.0))).await
 }
 
-/// Tempo (0.25-2), semitones (-24..24), master gain, loop ({start_ms, end_ms} or null), click, vocal shift.
+/// Tempo (0.25-2), semitones (-24..24), master gain, loop ({start_ms, end_ms} or null), click, vocal shift, engine
+/// ("deck" or "signalsmith").
 async fn player_set(Json(b): Json<Value>) -> R {
     blocking(move || {
         let p = player::player();
@@ -421,6 +422,10 @@ async fn player_set(Json(b): Json<Value>) -> R {
         }
         if let Some(v) = b.get("vocal") {
             p.command(player::Command::VocalShift { formants: v["formants"].as_bool().unwrap_or(false), tonality_limit: v["tonality_limit"].as_bool().unwrap_or(false) })?;
+        }
+        if let Some(v) = b["engine"].as_str() {
+            let deck = match v { "deck" => true, "signalsmith" => false, _ => return Err(ApiError(StatusCode::BAD_REQUEST, "engine is deck or signalsmith".into())) };
+            p.command(player::Command::StretchEngine { deck })?;
         }
         Ok(json!(p.snapshot()))
     }).await

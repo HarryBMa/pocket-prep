@@ -71,6 +71,7 @@ Sound itself is silent in the preview. On **Your PC** listen for real.
 - [ ] **Play** (Both): Space plays; the playhead moves; Space pauses; clicking the waveform seeks.
 - [ ] **Tempo** (Both): slide to 50 %: the playhead moves at half speed and the readout shows the BPM it makes (64). −5 / +5 and the reset arrow work. **Your PC:** pitch stays the same.
 - [ ] **Transpose** (Your PC): +3 st raises the pitch without changing the speed. Drums keep their pitch when "Drums keep their pitch" is ticked (needs stems).
+- [ ] **Engine** (Your PC): Practice, Tempo and key, Engine shows "CLAMP // 001". Shift the key +3 and play: it sounds as the deck plays it (compare on the deck with its keylock engine set to CLAMP // 001, shown as DECK-STRETCH in firmware up to v2.2.134). Slide the tempo to 40 %: the note "Playing with Signalsmith for now" appears and playback goes on (a short dip at the switch is expected); back to 100 %: the note goes. Tick "Vocal keeps its formants" (stems loaded): the note appears too. Choose Signalsmith: the note never shows.
 - [ ] **Click and count-in** (Your PC): tick Click and Count-in, press play: a bar of clicks, then the song, with the click on the beat. Try the sounds, ears (left / both / right) and volume.
 - [ ] **Stem mixer** (Both): "Load the stems to mix them": four rows appear (six after a RoFormer separation). Volume, pan, **M**ute, **S**olo, offset. Double-click a slider to reset it.
 - [ ] **Solo from the lanes** (Both): clicking a lane label solos that stem in the mixer; the full-mix lane clears the solo; your mutes stay.

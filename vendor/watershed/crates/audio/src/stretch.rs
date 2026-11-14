@@ -1,6 +1,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
 
+use deck_stretch::DeckStretch;
 use signalsmith_stretch::Stretch;
 
 use crate::mixer::{Bus, MAX_BLOCK, Voice};
@@ -19,6 +20,42 @@ const LOOP_CROSSFADE_SECS: f32 = 0.01;
 /// Signalsmith's README and web demo).
 const TONALITY_LIMIT_HZ: f32 = 8000.0;
 
+/// Tempo range of the deck engine (CLAMP // 001, the deck-stretch crate), as a playback speed factor.
+pub const DECK_MIN_TEMPO: f32 = deck_stretch::MIN_RATE;
+pub const DECK_MAX_TEMPO: f32 = deck_stretch::MAX_RATE;
+/// Transposition range of the deck engine, in semitones: what DECK001 offers.
+pub const DECK_MAX_SEMITONES: f32 = 12.0;
+
+/// Which time-stretch engine plays the buses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StretchEngine {
+    /// Signalsmith Stretch with its default preset: 25 % to 200 % tempo, ±24 semitones,
+    /// formant correction and tonality limit for the vocal bus.
+    #[default]
+    Signalsmith,
+    /// CLAMP // 001 (the deck-stretch crate), DECK001's own engine: what the deck plays,
+    /// with a pitch-exact key shift. 50 % to 200 % tempo, ±12 semitones, no formant
+    /// correction.
+    Deck,
+}
+
+impl StretchEngine {
+    /// The engine that plays these settings: [`StretchEngine::Deck`] falls back to
+    /// Signalsmith outside the deck engine's ranges and when the vocal bus asks for
+    /// formant correction or the tonality limit, which only Signalsmith has.
+    pub(crate) fn effective(self, tempo: f32, semitones: f32, vocal: VocalShift) -> Self {
+        let deck_can = (DECK_MIN_TEMPO..=DECK_MAX_TEMPO).contains(&tempo)
+            && semitones.abs() <= DECK_MAX_SEMITONES
+            && !vocal.formants
+            && !vocal.tonality_limit;
+        if self == StretchEngine::Deck && deck_can {
+            StretchEngine::Deck
+        } else {
+            StretchEngine::Signalsmith
+        }
+    }
+}
+
 /// How the vocal bus is transposed. Both off, it is transposed like the pitched bus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VocalShift {
@@ -29,7 +66,8 @@ pub(crate) struct VocalShift {
     pub tonality_limit: bool,
 }
 
-/// Tempo and pitch change on the stereo mix, with Signalsmith Stretch.
+/// Tempo and pitch change on the stereo mix, with Signalsmith Stretch or CLAMP // 001
+/// ([`StretchEngine`]).
 ///
 /// Stretchers with the same configuration, one per [`Bus`]: the pitched bus gets the
 /// transposition, the pitch-locked one only the tempo, the vocal one the
@@ -43,11 +81,17 @@ pub(crate) struct VocalShift {
 pub(crate) struct Stretcher {
     /// Indexed by [`Bus`].
     stretch: [Stretch; 3],
+    /// The same for the deck engine; both sets exist so that switching allocates nothing.
+    deck: [DeckStretch; 3],
+    engine: StretchEngine,
     /// Input fed before the seek point after a seek, so the output starts right away:
     /// one block plus one interval, as the library recommends.
     preroll: usize,
+    /// Latencies of the engine in use.
     input_latency: usize,
     output_latency: usize,
+    /// Signalsmith's latencies, for switching back.
+    signalsmith_latency: (usize, usize),
     /// Input frames fed so far, counting on through loop jumps. Fractional so that
     /// slow tempos do not drift.
     fed: f64,
@@ -85,10 +129,16 @@ impl Stretcher {
         let stretch = Bus::ALL.map(|_| Stretch::new(2, block, interval));
         let preroll = block + interval;
         let max_input = (MAX_BLOCK as f32 * MAX_TEMPO).ceil() as usize + 1;
+        // A deck engine start reads more input than Signalsmith's pre-roll.
+        let max_seek = preroll.max(DeckStretch::max_start_len());
+        let signalsmith_latency = (stretch[0].input_latency(), stretch[0].output_latency());
         Self {
-            input_latency: stretch[0].input_latency(),
-            output_latency: stretch[0].output_latency(),
+            input_latency: signalsmith_latency.0,
+            output_latency: signalsmith_latency.1,
+            signalsmith_latency,
             stretch,
+            deck: Bus::ALL.map(|_| DeckStretch::new()),
+            engine: StretchEngine::Signalsmith,
             preroll,
             fed: 0.0,
             next: 0,
@@ -100,35 +150,103 @@ impl Stretcher {
             semitones: 0.0,
             vocal: VocalShift::default(),
             sample_rate: rate,
-            input: Bus::ALL.map(|_| vec![0.0; preroll.max(max_input) * 2]),
+            input: Bus::ALL.map(|_| vec![0.0; max_seek.max(max_input) * 2]),
             tail_input: vec![0.0; max_input * 2],
             bus_output: vec![0.0; MAX_BLOCK * 2],
         }
     }
 
+    /// The engine in use.
+    pub fn engine(&self) -> StretchEngine {
+        self.engine
+    }
+
+    /// Switches the engine. Call [`Stretcher::seek`] afterwards: the other engine starts
+    /// empty and has another latency.
+    pub fn set_engine(&mut self, engine: StretchEngine) {
+        if engine == self.engine {
+            return;
+        }
+        self.engine = engine;
+        (self.input_latency, self.output_latency) = match engine {
+            StretchEngine::Signalsmith => self.signalsmith_latency,
+            StretchEngine::Deck => (DeckStretch::input_latency(), DeckStretch::output_latency()),
+        };
+        // Not equal to any value: the next render sets the transposition on the new engine.
+        self.semitones = f32::NAN;
+    }
+
     /// Clears the stretcher and positions it so that `frame` is heard next.
     pub fn seek(&mut self, voice: &mut Voice, frame: usize, tempo: f32) {
-        // The stretcher works on input from `input_latency` frames ago, so feeding up
-        // to `frame + input_latency` centers its first output on `frame`.
-        let end = frame + self.input_latency;
-        let start = end.saturating_sub(self.preroll);
-        let pad = self.preroll - (end - start);
         // Otherwise a mute or solo changed while paused would ramp in across the pre-roll.
         voice.snap_gains();
-        for bus in Bus::ALL {
-            let stretch = &mut self.stretch[bus as usize];
-            stretch.reset();
-            let input = &mut self.input[bus as usize][..self.preroll * 2];
-            input.fill(0.0);
-            voice.mix_into(start, bus, &mut input[pad * 2..]);
-            stretch.seek(&*input, f64::from(tempo));
+        match self.engine {
+            StretchEngine::Signalsmith => {
+                // The stretcher works on input from `input_latency` frames ago, so feeding up
+                // to `frame + input_latency` centers its first output on `frame`.
+                let end = frame + self.input_latency;
+                let start = end.saturating_sub(self.preroll);
+                let pad = self.preroll - (end - start);
+                for bus in Bus::ALL {
+                    let stretch = &mut self.stretch[bus as usize];
+                    stretch.reset();
+                    let input = &mut self.input[bus as usize][..self.preroll * 2];
+                    input.fill(0.0);
+                    voice.mix_into(start, bus, &mut input[pad * 2..]);
+                    stretch.seek(&*input, f64::from(tempo));
+                }
+                self.fed = end as f64;
+                self.next = end;
+            }
+            StretchEngine::Deck => {
+                // deck-stretch's own seek fills only the input side: `start` also renders
+                // the latency away (as the deck does), so `frame` is the first frame heard.
+                let plan = DeckStretch::plan_start(frame as f64, tempo);
+                let start = plan.first.max(0) as usize;
+                let pad = (start as i64 - plan.first) as usize;
+                for bus in Bus::ALL {
+                    let input = &mut self.input[bus as usize][..plan.len * 2];
+                    input.fill(0.0);
+                    voice.mix_into(start, bus, &mut input[pad * 2..]);
+                    self.deck[bus as usize].start(input, &plan, tempo);
+                }
+                self.fed = plan.next;
+                self.next = (plan.first + plan.len as i64) as usize;
+            }
         }
-        self.fed = end as f64;
-        self.next = end;
         self.pass = (0, 0);
         self.previous_pass = (0, 0);
         self.tail = None;
         self.floor = frame;
+    }
+
+    /// Sets the transposition of the pitched and vocal buses on the engine in use.
+    /// [`Stretcher::render`] does this itself; call it before a [`Stretcher::seek`] that
+    /// follows an engine switch, so that the new engine starts with the right pitch.
+    pub fn set_transposition(&mut self, semitones: f32, vocal: VocalShift) {
+        if self.engine == StretchEngine::Deck {
+            if semitones != self.semitones {
+                // The deck engine has no vocal options: the vocal bus is transposed like the
+                // pitched one (StretchEngine::effective keeps the options off here).
+                self.deck[Bus::Pitched as usize].set_semitones(semitones);
+                self.deck[Bus::Vocal as usize].set_semitones(semitones);
+                self.semitones = semitones;
+                self.vocal = vocal;
+            }
+        } else if semitones != self.semitones || vocal != self.vocal {
+            if semitones != self.semitones {
+                self.stretch[Bus::Pitched as usize].set_transpose_factor_semitones(semitones, None);
+            }
+            let stretch = &mut self.stretch[Bus::Vocal as usize];
+            let limit = vocal
+                .tonality_limit
+                .then_some(TONALITY_LIMIT_HZ / self.sample_rate);
+            stretch.set_transpose_factor_semitones(semitones, limit);
+            // A factor of 1 with pitch compensation: the formants stay where they were.
+            stretch.set_formant_factor(1.0, vocal.formants);
+            self.semitones = semitones;
+            self.vocal = vocal;
+        }
     }
 
     /// Fills `out` (interleaved stereo) and advances the song by `tempo` frames per
@@ -143,20 +261,7 @@ impl Stretcher {
         looped: Option<Range<usize>>,
         out: &mut [f32],
     ) {
-        if semitones != self.semitones {
-            self.stretch[Bus::Pitched as usize].set_transpose_factor_semitones(semitones, None);
-        }
-        if semitones != self.semitones || vocal != self.vocal {
-            let stretch = &mut self.stretch[Bus::Vocal as usize];
-            let limit = vocal
-                .tonality_limit
-                .then_some(TONALITY_LIMIT_HZ / self.sample_rate);
-            stretch.set_transpose_factor_semitones(semitones, limit);
-            // A factor of 1 with pitch compensation: the formants stay where they were.
-            stretch.set_formant_factor(1.0, vocal.formants);
-            self.semitones = semitones;
-            self.vocal = vocal;
-        }
+        self.set_transposition(semitones, vocal);
         let before = self.fed as usize;
         self.fed += (out.len() / 2) as f64 * f64::from(tempo);
         let frames = self.fed as usize - before;
@@ -197,13 +302,28 @@ impl Stretcher {
                 self.floor = 0;
             }
         }
-        let [first, rest @ ..] = &mut self.stretch;
-        first.process(&self.input[0][..frames * 2], &mut *out);
-        let bus_output = &mut self.bus_output[..out.len()];
-        for (stretch, input) in rest.iter_mut().zip(&self.input[1..]) {
-            stretch.process(&input[..frames * 2], &mut *bus_output);
-            for (o, b) in out.iter_mut().zip(bus_output.iter()) {
-                *o += b;
+        match self.engine {
+            StretchEngine::Signalsmith => {
+                let [first, rest @ ..] = &mut self.stretch;
+                first.process(&self.input[0][..frames * 2], &mut *out);
+                let bus_output = &mut self.bus_output[..out.len()];
+                for (stretch, input) in rest.iter_mut().zip(&self.input[1..]) {
+                    stretch.process(&input[..frames * 2], &mut *bus_output);
+                    for (o, b) in out.iter_mut().zip(bus_output.iter()) {
+                        *o += b;
+                    }
+                }
+            }
+            StretchEngine::Deck => {
+                let [first, rest @ ..] = &mut self.deck;
+                first.process_interleaved(&self.input[0][..frames * 2], &mut *out);
+                let bus_output = &mut self.bus_output[..out.len()];
+                for (stretch, input) in rest.iter_mut().zip(&self.input[1..]) {
+                    stretch.process_interleaved(&input[..frames * 2], &mut *bus_output);
+                    for (o, b) in out.iter_mut().zip(bus_output.iter()) {
+                        *o += b;
+                    }
+                }
             }
         }
     }
@@ -264,14 +384,22 @@ fn fade_tail(
     (done + frames < crossfade).then_some((from + frames, done + frames))
 }
 
+/// The tests run once per engine: both must keep the position, loops, pitch and level.
 #[cfg(test)]
-mod tests {
+macro_rules! stretch_tests {
+    ($engine:expr) => {
     use std::sync::Arc;
 
     use super::*;
     use crate::Song;
 
     const RATE: u32 = 48_000;
+
+    fn new_stretcher() -> Stretcher {
+        let mut stretcher = Stretcher::new(RATE);
+        stretcher.set_engine($engine);
+        stretcher
+    }
 
     /// A song with one track: silence until `onset`, then a 440 Hz sine.
     fn voice(frames: usize, onset: usize) -> Voice {
@@ -292,7 +420,7 @@ mod tests {
     #[test]
     fn seek_reports_the_target_and_sound_starts_soon() {
         let mut voice = voice(RATE as usize * 4, 0);
-        let mut stretcher = Stretcher::new(RATE);
+        let mut stretcher = new_stretcher();
         stretcher.seek(&mut voice, 48_000, 1.0);
         assert_eq!(stretcher.heard(1.0, 0), 48_000);
 
@@ -312,7 +440,7 @@ mod tests {
     #[test]
     fn position_follows_tempo() {
         let mut voice = voice(RATE as usize * 4, 0);
-        let mut stretcher = Stretcher::new(RATE);
+        let mut stretcher = new_stretcher();
         stretcher.seek(&mut voice, 0, 0.5);
         let mut out = vec![0.0; 500 * 2];
         // Past the initial latency, then measure one second of output.
@@ -333,7 +461,7 @@ mod tests {
         let mut voice = voice(RATE as usize * 3, onset);
 
         for tempo in [0.5, 1.0, 1.25] {
-            let mut stretcher = Stretcher::new(RATE);
+            let mut stretcher = new_stretcher();
             stretcher.seek(&mut voice, onset - RATE as usize / 2, tempo);
             let mut out = vec![0.0; 64 * 2];
             let heard_at_onset = loop {
@@ -358,14 +486,16 @@ mod tests {
     #[test]
     fn loops_between_a_and_b() {
         let mut voice = voice(RATE as usize * 10, 0);
-        let mut stretcher = Stretcher::new(RATE);
+        let mut stretcher = new_stretcher();
         let looped = 48_000..96_000;
         stretcher.seek(&mut voice, 0, 1.25);
         let mut out = vec![0.0; 256 * 2];
         let mut previous = 0;
         let mut jumps = 0;
-        // 8 s of output is 10 s of song at 1.25: one to reach A, then one per pass.
-        for _ in 0..1500 {
+        // 7.9 s of output is just under 10 s of song at 1.25: one to reach A, then one per
+        // pass. (Not a full 10 s: the deck engine has no latency to fill after a seek, so it
+        // would reach the ninth jump right at the end.)
+        for _ in 0..1480 {
             stretcher.render(
                 &mut voice,
                 1.25,
@@ -389,7 +519,7 @@ mod tests {
     #[test]
     fn plays_on_after_the_loop() {
         let mut voice = voice(RATE as usize * 4, 0);
-        let mut stretcher = Stretcher::new(RATE);
+        let mut stretcher = new_stretcher();
         stretcher.seek(&mut voice, 100_000, 1.0);
         let mut out = vec![0.0; 512 * 2];
         for _ in 0..100 {
@@ -446,7 +576,7 @@ mod tests {
         for (locked, expected) in [(false, 880.0), (true, 440.0)] {
             let mut voice = voice(RATE as usize * 4, 0);
             voice.song.tracks[0].params.set_pitch_lock(locked);
-            let mut stretcher = Stretcher::new(RATE);
+            let mut stretcher = new_stretcher();
             stretcher.seek(&mut voice, 0, 1.0);
             let mut out = vec![0.0; 512 * 2];
             // Past the latency, then one second.
@@ -475,7 +605,7 @@ mod tests {
         for vocal in options {
             let mut voice = voice(RATE as usize * 4, 0);
             voice.song.tracks[0].params.set_vocal(true);
-            let mut stretcher = Stretcher::new(RATE);
+            let mut stretcher = new_stretcher();
             stretcher.seek(&mut voice, 0, 1.0);
             let mut out = vec![0.0; 512 * 2];
             for _ in 0..20 {
@@ -499,7 +629,7 @@ mod tests {
     #[test]
     fn keeps_the_level_at_unity() {
         let mut voice = voice(RATE as usize * 4, 0);
-        let mut stretcher = Stretcher::new(RATE);
+        let mut stretcher = new_stretcher();
         stretcher.seek(&mut voice, 0, 1.0);
         let mut out = vec![0.0; 512 * 2];
         for _ in 0..40 {
@@ -516,4 +646,15 @@ mod tests {
         let level = rms(&out);
         assert!((level - 0.354).abs() < 0.05, "rms {level}");
     }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    stretch_tests!(crate::stretch::StretchEngine::Signalsmith);
+}
+
+#[cfg(test)]
+mod tests_deck {
+    stretch_tests!(crate::stretch::StretchEngine::Deck);
 }

@@ -26,4 +26,14 @@ Local changes (keep this list complete; offer them upstream):
    SHA-256 logic. `models.toml` unchanged: the BS-RoFormer SW checkpoint (no licence declared, so never bundled), pinned
    to a Hugging Face commit.
 
+6. audio: a second time-stretch engine, CLAMP // 001 (DECK001's own, formerly deck-stretch: crate `vendor/deck-stretch`,
+   MIT), chosen with
+   `Engine::set_stretch_engine(StretchEngine::Deck)` and read back with `Engine::deck_engine_active()`. `stretch.rs`
+   keeps three Signalsmith and three deck-stretch instances (one set per bus, so switching allocates nothing); the audio
+   callback picks the deck engine only for 50-200 % tempo, ±12 semitones and the vocal options off, otherwise
+   Signalsmith, and re-seeks at the heard position when the choice changes. A deck-stretch seek renders its latency
+   away (`DeckStretch::plan_start` / `start`), so it starts at the target with no dip. The stretch tests run once per
+   engine (`loops_between_a_and_b` plays 7.9 s instead of 8: without latency to fill, the deck engine reached a ninth
+   jump right at the end); `deck_engine_plays_and_falls_back_without_a_gap` is new. Signalsmith stays the default here.
+
 Not taken from Watershed: the egui app, its session files, the stem players' waveform and tempo / key code.

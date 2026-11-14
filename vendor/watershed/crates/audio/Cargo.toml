@@ -12,6 +12,7 @@ cpal = "0.18"
 log = "0.4"
 rtrb = "0.4"
 signalsmith-stretch = "0.1"
+deck-stretch = { path = "../../../deck-stretch" }   # DECK001's engine (Pocket Prep local change 6)
 thiserror = "2"
 
 [lints.rust]
