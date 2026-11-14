@@ -129,9 +129,7 @@ function setPlaylistsOpen(open) {
   if (open) ($("#playlistsBox .nav-item.active") || $("#playlistsBox .nav-item"))?.focus();
 }
 $("#playlistsToggle").addEventListener("click", () => setPlaylistsOpen($("#playlistsBox").hidden));
-// Dragging tracks over the Playlists button opens the popover, so they can be dropped on a playlist.
-$("#playlistsToggle").addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("application/x-tracks")) { e.preventDefault(); if ($("#playlistsBox").hidden) setPlaylistsOpen(true); } });
-$("#playlistsBox").addEventListener("dragleave", (e) => { if (!e.relatedTarget || !e.relatedTarget.closest?.(".pl-wrap")) setPlaylistsOpen(false); });
+// Dragging tracks over the Playlists button opens the popover, so they can be dropped on a playlist (see trackDragArm).
 addEventListener("mousedown", (e) => { if (!$("#playlistsBox").hidden && !e.target.closest(".pl-wrap, #modal")) setPlaylistsOpen(false); });
 function showView(v) {
   if (v === "export") { showView("library"); setCardOpen(true); $("#doExport").focus({ preventScroll: true }); return; }   // the card column is part of the library
@@ -487,7 +485,7 @@ function renderTracks() {
   state.view = vis.map((x) => x.t);
   const reorderOk = canReorder();
   const rows = vis.map(({ t, i }, vi) => {
-    const tr = h("tr", { "data-id": t.id, draggable: "true", tabindex: "-1", "aria-selected": String(state.selected.has(t.id)),
+    const tr = h("tr", { "data-id": t.id, tabindex: "-1", "aria-selected": String(state.selected.has(t.id)),
                          class: (state.selected.has(t.id) ? "sel" : "") + (state.current?.id === t.id ? " playing" : "") },
       h("td", { class: "c-idx num" }, String(i + 1)),
       h("td", { class: "c-art" }, artCell(t)),
@@ -517,15 +515,7 @@ function renderTracks() {
     });
     tr.addEventListener("dblclick", (e) => { clearTimeout(state.editT); if (!e.target.closest("input")) openFocus(t.id); });
     tr.addEventListener("contextmenu", (e) => { if (e.target.closest("input")) return; e.preventDefault(); clearTimeout(state.editT); rowMenu(e, t); });
-    tr.addEventListener("dragstart", (e) => {
-      if (!state.selected.has(t.id)) { state.selected = new Set([t.id]); renderTracks(); }
-      e.dataTransfer.setData("application/x-tracks", JSON.stringify([...state.selected]));
-      e.dataTransfer.effectAllowed = "copyMove";
-    });
-    if (reorderOk) {   // reorder inside a playlist by dragging (only in playlist order, unfiltered)
-      tr.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("application/x-tracks")) e.preventDefault(); });
-      tr.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); reorder(JSON.parse(e.dataTransfer.getData("application/x-tracks")), t.id); });
-    }
+    tr.addEventListener("pointerdown", (e) => trackDragArm(e, t.id, reorderOk));   // drag onto a playlist, or to reorder
     return tr;
   });
   body.replaceChildren(...(state.sort?.key === "mood" ? withMoodGroups(vis, rows) : rows));
@@ -763,7 +753,6 @@ function editText(t, td, kind) {
   const num = kind === "bpm";
   const input = h("input", { class: "cell-edit", type: num ? "number" : "text", step: num ? "0.01" : null, min: num ? "1" : null,
                              value: num ? (t.bpm ?? "") : (t[kind] ?? ""), "aria-label": `Edit ${kind}`, placeholder: num ? "analysed" : "" });
-  const tr = td.closest("tr"); tr.draggable = false;
   td.replaceChildren(input);
   input.focus(); input.select();
   let done = false;
@@ -790,6 +779,30 @@ function editText(t, td, kind) {
   input.addEventListener("blur", () => finish(true));
   for (const ev of ["click", "dblclick", "mousedown"]) input.addEventListener(ev, (e) => e.stopPropagation());
 }
+// Column widths: drag the right edge of a header; double-click the edge to go back to the automatic width.
+const colW = (() => { try { return JSON.parse(localStorage.getItem("colW") || "{}"); } catch { return {}; } })();
+function applyColW() {
+  let st = $("#colWStyle");
+  if (!st) { st = h("style", { id: "colWStyle" }); document.head.append(st); }
+  st.textContent = Object.entries(colW).map(([n, w]) => `#tracks th:nth-child(${n}), #tracks tbody tr:not(.group) td:nth-child(${n}) { width: ${w}px; min-width: ${w}px; max-width: ${w}px; }`).join("\n");
+  try { localStorage.setItem("colW", JSON.stringify(colW)); } catch {}
+}
+$$("#tracks thead th[data-sort]").forEach((th) => {
+  const n = [...th.parentElement.children].indexOf(th) + 1;
+  const grip = h("span", { class: "col-grip", title: "Drag to resize; double-click for the automatic width", "aria-hidden": "true" });
+  th.append(grip);
+  grip.addEventListener("click", (e) => e.stopPropagation());
+  grip.addEventListener("dblclick", (e) => { e.stopPropagation(); delete colW[n]; applyColW(); });
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    grip.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, w0 = th.getBoundingClientRect().width;
+    const move = (ev) => { colW[n] = Math.max(44, Math.round(w0 + ev.clientX - x0)); applyColW(); };
+    const up = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up); };
+    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+  });
+});
+applyColW();
 // Sort by clicking a column header: ascending, descending, then back to playlist order.
 $$("#tracks thead th[data-sort]").forEach((th) => {
   th.tabIndex = 0;
@@ -885,12 +898,57 @@ async function removeSelected() {
 }
 $("#search").addEventListener("input", () => { clearTimeout(state.searchT); state.searchT = setTimeout(loadTracks, 150); });
 
-// Dropping onto a playlist
-function dropTarget(el, onIds) {
-  el.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("application/x-tracks")) { e.preventDefault(); el.classList.add("drop"); } });
-  el.addEventListener("dragleave", () => el.classList.remove("drop"));
-  el.addEventListener("drop", (e) => { e.preventDefault(); el.classList.remove("drop"); onIds(JSON.parse(e.dataTransfer.getData("application/x-tracks"))); });
+// Dragging tracks: onto a playlist, or up and down inside one. Done with the pointer, not HTML drag and drop: the
+// desktop window hands HTML drag and drop to the OS so that files and folders can be dropped in (see dkprpDrop).
+const DROPS = new WeakMap();   // element -> what to do with the dropped track ids
+function dropTarget(el, onIds) { DROPS.set(el, onIds); }
+let tdrag = null, tdragEnded = 0;
+function trackDragArm(e, id, reorderOk) {
+  if (e.button !== 0 || e.target.closest("input, select, button, a")) return;
+  tdrag = { id, x: e.clientX, y: e.clientY, on: false, reorderOk, over: null, ghost: null, opened: false };
 }
+function trackDragEnd(run) {
+  const d = tdrag; tdrag = null;
+  if (!d) return;
+  d.over?.classList.remove("drop");
+  d.ghost?.remove();
+  document.body.classList.remove("dragging-tracks");
+  if (!d.on) return;
+  tdragEnded = performance.now();
+  if (run && d.over) {
+    if (DROPS.has(d.over)) DROPS.get(d.over)(d.ids);
+    else if (d.over.dataset.id) reorder(d.ids, +d.over.dataset.id);
+  }
+  if (d.opened && !(run && d.over)) setPlaylistsOpen(false);
+}
+addEventListener("pointermove", (e) => {
+  const d = tdrag;
+  if (!d) return;
+  if (!d.on) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+    d.on = true;
+    clearTimeout(state.editT);
+    if (!state.selected.has(d.id)) { state.selected = new Set([d.id]); renderTracks(); }
+    d.ids = [...state.selected];
+    d.ghost = h("div", { class: "drag-ghost" }, d.ids.length === 1 ? "1 track" : `${d.ids.length} tracks`);
+    document.body.append(d.ghost);
+    document.body.classList.add("dragging-tracks");
+  }
+  d.ghost.style.transform = `translate(${e.clientX + 14}px, ${e.clientY + 16}px)`;
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  // Over the Playlists button: open the list so a playlist can be dropped on; away from it again: close it.
+  if (el?.closest("#playlistsToggle") && $("#playlistsBox").hidden) { setPlaylistsOpen(true); d.opened = true; }
+  else if (d.opened && !el?.closest(".pl-wrap") && !$("#playlistsBox").hidden) { setPlaylistsOpen(false); d.opened = false; }
+  let over = null;
+  for (let n = el; n; n = n.parentElement) if (DROPS.has(n)) { over = n; break; }
+  if (!over && d.reorderOk) { const tr = el?.closest?.("#tracks tbody tr[data-id]"); if (tr && !d.ids.includes(+tr.dataset.id)) over = tr; }
+  if (over !== d.over) { d.over?.classList.remove("drop"); over?.classList.add("drop"); d.over = over; }
+});
+addEventListener("pointerup", () => trackDragEnd(true));
+addEventListener("pointercancel", () => trackDragEnd(false));
+addEventListener("keydown", (e) => { if (tdrag?.on && e.key === "Escape") { e.stopPropagation(); e.preventDefault(); trackDragEnd(false); } }, true);
+// The click that ends a drag is not a click on whatever was under the pointer.
+addEventListener("click", (e) => { if (performance.now() - tdragEnded < 80) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 // ── Importing ────────────────────────────────────────────────────────────────
 async function importKind(kind) {
@@ -902,17 +960,28 @@ async function importKind(kind) {
     paths = [p];
   } else paths = r.paths;
   if (!paths.length) return;
+  await importPaths(paths);
+}
+async function importPaths(paths) {
   const res = await api("/api/import", { body: { paths } });
   toast(res.imported ? `Added ${res.imported} tracks. Analysing…` : "Nothing new to add");
   loadTracks(); pollJobs();
 }
+// Files or folders dropped on the desktop window: the app (src/main.rs) passes their paths here. "enter" and "leave"
+// show and hide the drop hint.
+window.dkprpDrop = (kind, paths) => {
+  document.body.classList.toggle("file-over", kind === "enter");
+  if (kind !== "drop" || !paths?.length) return;
+  showView("library");
+  importPaths(paths).catch(fail);
+};
 // One way in: the + in the top bar asks "a folder or files?" right under itself.
 $("#importBtn").addEventListener("click", (e) => openMenu(e.currentTarget, [
   { icon: "folder", label: "A folder…", run: () => importKind("folder").catch(fail) },
   { icon: "file-plus", label: "Files…", run: () => importKind("files").catch(fail) }]));
 $("#emptyImport").addEventListener("click", () => importKind("folder").catch(fail));
-// Files dragged in from Explorer/Finder: web views don't reveal their paths, so point to the + button.
-// (The window keeps HTML drag and drop on, which dragging tracks onto playlists needs.)
+// In a browser (--browser) dropped files don't reveal their paths, so point to the + button. The desktop window
+// takes drops itself (dkprpDrop above).
 const dz = $("#dropZone");
 dz.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); dz.classList.add("drop"); } });
 dz.addEventListener("dragleave", () => dz.classList.remove("drop"));
@@ -930,6 +999,7 @@ async function openTrack(id, play) {
   const t = await api(`/api/tracks/${id}`);
   const same = state.current?.id === id;
   state.current = t;
+  if (same && typeof syncDeckShift === "function") syncDeckShift(t);   // e.g. after an undo of a key shift
   if (!same) {
     state.stemSolo = null; state.sel = null; state.loop = false;
     state.stemPeaks = null;
@@ -1071,13 +1141,13 @@ function renderDetail() {
       t.stems === "failed" ? h("span", { class: "alert-text stem-state" }, "Stems failed") : null);
   }
   const ph = t.phrases, why = issues(t);
-  // The key is also the key-shift control: click it for a semitone up or down (the deck plays the track shifted;
-  // the file and the preview here stay as they are).
+  // The key is also the key-shift control: click it for a semitone up or down. The deck plays the track shifted and
+  // so does the player here (practice.js: setDeckShift); the file stays as it is.
   const keyEl = t.camelot ? h("button", { class: "key key-btn", style: `color:${keyColor(t.shifted_camelot || t.camelot)}`, "aria-haspopup": "menu",
       "aria-label": `Key ${t.shifted_camelot || t.camelot}${t.key_shift ? `, shifted ${fmtShift(t.key_shift)} on the deck` : ""}. Change the key shift`,
       title: `Key ${t.camelot} ${t.musical_key || ""}${t.key_shift ? `, shifted ${fmtShift(t.key_shift)} on the deck` : ""}. Click to shift it on the deck`,
       onclick: (e) => openMenu(e.currentTarget, [
-        { head: "Key on the deck (the file is not changed)" },
+        { head: player.engine ? "Key shift: heard here, played by the deck" : "Key shift for the deck (the browser player can't play it)" },
         { label: "One semitone up", run: () => keyShiftBy(1), disabled: keyShiftNow(t) >= 12 },
         { label: "One semitone down", run: () => keyShiftBy(-1), disabled: keyShiftNow(t) <= -12 },
         keyShiftNow(t) ? { icon: "refresh", label: `As analysed (${t.camelot})`, run: () => keyShiftBy(-keyShiftNow(t)) } : null]) },
@@ -1483,7 +1553,8 @@ async function saveGrid() {
   if (state.current?.id === p.id) await openTrack(p.id);   // fetch the grid as saved (and exported)
 }
 // Key shift: semitones (−12..+12) the deck shifts the track by while it plays it. Saved per track, written to the
-// drive in POCKETDECK/analysis (docs/DECK_KEY_SHIFT.md); the audio file is not changed and nothing plays here.
+// drive in POCKETDECK/analysis (docs/DECK_KEY_SHIFT.md); the audio file is not changed. The player here plays the
+// track shifted the same way, so the shift can be judged by ear before exporting.
 const fmtShift = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${Math.abs(n)}`;
 const keyShiftNow = (t) => (state.keyPending?.id === t.id ? state.keyPending.n : t.key_shift || 0);
 function keyShiftBy(d) {
@@ -1491,6 +1562,7 @@ function keyShiftBy(d) {
   if (!t) return;
   const n = Math.max(-12, Math.min(12, keyShiftNow(t) + d));
   state.keyPending = { id: t.id, n };
+  if (typeof setDeckShift === "function") setDeckShift(n);   // hear it at once
   clearTimeout(state.keyT); state.keyT = setTimeout(() => saveKeyShift().catch(fail), 600);   // one saved edit per burst of clicks
 }
 async function saveKeyShift() {

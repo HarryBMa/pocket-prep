@@ -680,3 +680,17 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 .st .ready-tip .rt-ok::before { background: var(--ok); }
 .st .ready-tip .rt-bad::before { background: var(--alert); }
 .st .ready-tip .rt-busy::before { background: var(--accent); }
+
+/* Tracks dragged with the pointer (app.js: trackDragArm) */
+.drag-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; padding: 4px 10px; border-radius: 12px; background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 500; }
+body.dragging-tracks, body.dragging-tracks * { cursor: grabbing !important; user-select: none; }
+#tracks tbody tr.drop td { box-shadow: inset 0 2px 0 var(--accent); }
+.side-actions button.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
+/* Files or folders held over the window (app.js: dkprpDrop) */
+body.file-over::after { content: "Drop to add music"; position: fixed; inset: 8px; z-index: 1001; display: grid; place-items: center; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--ink); font: 400 28px var(--f-display); }
+/* Column widths: the grip on a header's right edge */
+thead th[data-sort] { position: sticky; }
+.col-grip { position: absolute; top: 0; right: -3px; width: 8px; height: 100%; cursor: col-resize; z-index: 3; }
+.col-grip:hover, .col-grip:active { background: linear-gradient(to right, transparent 3px, var(--line-strong) 3px, var(--line-strong) 5px, transparent 5px); }
+@media (max-width: 1240px) { #prepareAll .nm { display: none; } #prepareAll { width: 40px; padding: 0; } }

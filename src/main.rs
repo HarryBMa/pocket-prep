@@ -86,13 +86,30 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let _ = server::APP.set(app.handle().clone());
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url.parse().unwrap()))
+            let window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url.parse().unwrap()))
                 .title("DKPRP")
                 .inner_size(1400.0, 880.0)
                 .min_inner_size(980.0, 640.0)
-                .disable_drag_drop_handler()                // keeps HTML drag and drop (tracks onto playlists)
                 .decorations(false)                         // no OS title bar or border: the app draws its own top bar
                 .build()?;
+            // Files and folders dropped on the window: the OS gives their paths and the page imports them
+            // (ui/app.js: dkprpDrop). On Windows this handler and HTML drag and drop exclude each other, so the
+            // page drags its tracks with the pointer instead.
+            let page = window.clone();
+            window.on_webview_event(move |event| {
+                if let tauri::WebviewEvent::DragDrop(drag) = event {
+                    let js = match drag {
+                        tauri::DragDropEvent::Enter { .. } => "window.dkprpDrop&&window.dkprpDrop('enter')".to_string(),
+                        tauri::DragDropEvent::Leave => "window.dkprpDrop&&window.dkprpDrop('leave')".to_string(),
+                        tauri::DragDropEvent::Drop { paths, .. } => {
+                            let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                            format!("window.dkprpDrop&&window.dkprpDrop('drop',{})", serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()))
+                        }
+                        _ => return,
+                    };
+                    let _ = page.eval(&js);
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

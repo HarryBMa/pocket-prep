@@ -13,12 +13,12 @@ Ocean Drive were used for tests and may look odd. Anything marked *seeded* was p
 
 ## 0. First look
 - [ ] **Brand** (Both): top-left shows the waveform mark and **DKPRP** in Fugaz One (a chunky italic face). Dark and light theme (sun/moon button). Narrow the window below 1100 px: only the mark stays.
-- [ ] **One bar** (Both): search, playlists button, jobs ring, deck pill, card button, `+` add music (asks: a folder or files), theme, settings. No sidebar. The card button works from Settings and the Deck view too (it returns to the library with the card open).
+- [ ] **One bar** (Both): search, playlists button, jobs ring, deck pill, Prepare, jobs ring, deck pill, card button, `+` add music (asks: a folder or files), theme, settings. In the desktop app, files or folders dropped anywhere on the window are imported ("Drop to add music" shows while you hold them over it). No sidebar. The card button works from Settings and the Deck view too (it returns to the library with the card open).
 - [ ] **Theme** (Both): the theme button switches dark/light and it survives a reload.
 - [ ] **Search** (Both): press `/`, type "drive": the list narrows to Midnight Drive and Ocean Drive. Clear it.
 
 ## 1. Library list
-- [ ] **Columns** (Both): #, art, Track, Artist, BPM, Key, Mood, Energy bars, LUFS, Ready ring. Click a header to sort; click again to reverse.
+- [ ] **Columns** (Both): #, art, Track, Artist, BPM, Key, Mood, Energy bars, LUFS, Ready ring. Click a header to sort; click again to reverse. Drag a header's right edge to resize the column (double-click the edge: automatic width); the widths survive a reload.
 - [ ] **Filters** (Both): the six glyphs (all, analysed, not analysed, with stems, what follows, needs attention) change what's shown; hover shows the name.
 - [ ] **Select** (Both): click a row, Shift-click another, Ctrl/Cmd-click a third. The actions strip appears.
 - [ ] **Quick edit** (Both): click the title of a selected row, edit, Enter. Then Ctrl/Cmd+Z or the Undo in the toast brings it back.
@@ -49,7 +49,7 @@ Ocean Drive were used for tests and may look odd. Anything marked *seeded* was p
 - [ ] **Mix in / out** (Both): `I` and `O` set the points at the playhead (beat-snapped); the pill shows IN / OUT; the circular arrow goes back to the analysed points.
 - [ ] **Beat grid** (Both): the nudge pill moves the grid in 1 ms steps (`[` `]`; Shift for 10 ms); **+1** moves the bar start; ✓ confirms the grid; the circular arrow resets.
 - [ ] **Time signature** (Both): the `4/4` button in the grid pill cycles 4/4, 3/4, 6/4, back to the analysis. The downbeat lines and bar numbers follow. Rising Sun and Parallel Lines were detected as 3/4 (synthetic accents).
-- [ ] **Key shift** (Both): click the key next to the BPM: a menu shifts the deck's key a semitone up or down, or back to the analysed key; the Camelot code updates. Nothing changes in the sound here: the shift is for the deck.
+- [ ] **Key shift** (Both): click the key next to the BPM: a menu shifts the deck's key a semitone up or down, or back to the analysed key; the Camelot code updates. Play the track: you hear the shift (practice engine only, not the browser player). Undo in the toast shifts it back.
 - [ ] **Phrase strip and sections** (Both): chips under the waveform (Drop 32, Instrumental 32, Chorus 16 *seeded*, Verse 8 *seeded*): click one to select it.
 - [ ] **Drag a selection** (Both): drag on the full-mix lane: what you dragged over is selected, both ends on the nearest bar line, any length. The ‹ › buttons on the selection pill move it one bar. Esc clears it.
 - [ ] **Loop** (Both): with a selection press `L` or the loop button: playback loops. **+** saves it as a loop (a memory cue with an end). Delete it with the × on its chip.

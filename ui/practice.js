@@ -4,7 +4,8 @@
 //   solo, offset. The output device. What you set is saved with the track and comes back when you open it again.
 // Loaded after app.js: it uses its helpers (h, icon, $, state, player, fmtBpm...). Only shown when the engine plays.
 
-const PRACTICE = { open: false, el: null, binds: [], saved: "", pendingSave: null, applied: null };
+// ks: the track's key shift for the deck, which the engine plays on top of the practice transposition.
+const PRACTICE = { open: false, el: null, binds: [], saved: "", pendingSave: null, applied: null, ks: 0 };
 const PRACTICE_DEFAULT = { tempo: 1, semitones: 0 };
 // The four stems of the deck's file, plus guitar and piano when the RoFormer engine made them.
 const PRACTICE_STEMS = ["drums", "bass", "other", "vocals", "guitar", "piano"];
@@ -14,7 +15,7 @@ const PRACTICE_COLOR = { guitar: "#e8a33d", piano: "#8fb8a0" };
 // What is saved per track: everything a musician sets while practicing, nothing about where the playhead is.
 function practiceSettings(s) {
   return {
-    tempo: Math.round(s.tempo * 100) / 100, semitones: s.semitones,
+    tempo: Math.round(s.tempo * 100) / 100, semitones: Math.round(s.semitones - PRACTICE.ks),
     vocal: { formants: s.vocal_formants, tonality_limit: s.vocal_tonality_limit },
     click: { on: s.click.on, count_in: s.click.count_in, gain: Math.round(s.click.gain * 100) / 100, sound: s.click.sound, channels: s.click.channels },
     // Only real stems: the original mix, loaded as one track called "mix", has no mixer.
@@ -33,10 +34,24 @@ async function applyPractice(t, whole = true) {
   if (!player.engine || !t) return;
   const p = typeof t.practice === "string" && t.practice ? (() => { try { return JSON.parse(t.practice); } catch { return null; } })() : t.practice;
   PRACTICE.applied = t.id;
-  if (whole) await player.set({ tempo: p?.tempo ?? PRACTICE_DEFAULT.tempo, semitones: p?.semitones ?? PRACTICE_DEFAULT.semitones,
+  if (whole) PRACTICE.ks = (state.keyPending?.id === t.id ? state.keyPending.n : t.key_shift) || 0;
+  if (whole) await player.set({ tempo: p?.tempo ?? PRACTICE_DEFAULT.tempo, semitones: (p?.semitones ?? PRACTICE_DEFAULT.semitones) + PRACTICE.ks,
                                 vocal: p?.vocal || { formants: false, tonality_limit: false }, click: p?.click || { on: false, count_in: false } });
   if (player.snap?.stems_loaded) for (const [name, v] of Object.entries(p?.stems || {})) { if (PRACTICE_STEMS.includes(name)) await player.stem(name, v).catch(() => {}); }
   PRACTICE.saved = JSON.stringify(practiceSettings(player.snap));
+}
+
+// The key shift for the deck, made audible: the engine plays the practice transposition plus this many semitones.
+function setDeckShift(n) {
+  if (!player.engine || !player.snap || PRACTICE.applied !== state.current?.id) return;
+  const own = Math.round(player.snap.semitones - PRACTICE.ks);
+  PRACTICE.ks = n;
+  return player.set({ semitones: own + n }).catch(() => {});
+}
+// The saved key shift changed some other way (an undo, an edit of several tracks): follow it.
+function syncDeckShift(t) {
+  if (state.keyPending || PRACTICE.applied !== t.id) return;
+  if ((t.key_shift || 0) !== PRACTICE.ks) setDeckShift(t.key_shift || 0);
 }
 
 // Save what changed, 0.8 s after the last change, as one edit.
@@ -71,7 +86,7 @@ function watchPractice() {
 
 function practiceButton() {
   if (!player.engine) return null;
-  const s = player.snap, changed = s && (Math.abs(s.tempo - 1) > 0.004 || s.semitones !== 0 || s.click.on);
+  const s = player.snap, changed = s && (Math.abs(s.tempo - 1) > 0.004 || Math.abs(s.semitones - PRACTICE.ks) > 0.01 || s.click.on);
   return h("button", { class: "tb" + (changed ? " lit" : ""), id: "practiceBtn", "aria-pressed": String(PRACTICE.open), "aria-label": "Practice: tempo, transpose, click, stem mixer",
     title: changed ? "Practice (settings are not at their defaults)" : "Practice: tempo, transpose, click, stem mixer", onclick: togglePractice }, icon("sliders"));
 }
@@ -95,15 +110,15 @@ function buildPractice() {
   // Tempo and key
   const tempoOut = h("output", { class: "pr-out" }), semiOut = h("output", { class: "pr-out" });
   const tempo = bind(range(25, 200, 1, "Tempo in percent", (v) => player.set({ tempo: v / 100 })), (x) => Math.round(x.tempo * 100));
-  const semi = bind(range(-12, 12, 1, "Transpose in semitones", (v) => player.set({ semitones: v })), (x) => x.semitones);
+  const semi = bind(range(-12, 12, 1, "Transpose in semitones", (v) => player.set({ semitones: v + PRACTICE.ks })), (x) => Math.round(x.semitones - PRACTICE.ks));
   PRACTICE.binds.push({ el: tempoOut, get: (x) => `${Math.round(x.tempo * 100)} %${t?.bpm ? ` · ${Math.round(t.bpm * x.tempo)} BPM` : ""}`, set: (v) => { tempoOut.textContent = v; } });
-  PRACTICE.binds.push({ el: semiOut, get: (x) => (x.semitones > 0 ? "+" : "") + x.semitones + " st", set: (v) => { semiOut.textContent = v; } });
-  const reset = (what) => h("button", { class: "tb small", "aria-label": `Reset ${what}`, title: `Reset ${what}`, onclick: () => player.set(what === "tempo" ? { tempo: 1 } : { semitones: 0 }) }, icon("refresh", "ic sm"));
+  PRACTICE.binds.push({ el: semiOut, get: (x) => { const n = Math.round(x.semitones - PRACTICE.ks); return (n > 0 ? "+" : "") + n + " st"; }, set: (v) => { semiOut.textContent = v; } });
+  const reset = (what) => h("button", { class: "tb small", "aria-label": `Reset ${what}`, title: `Reset ${what}`, onclick: () => player.set(what === "tempo" ? { tempo: 1 } : { semitones: PRACTICE.ks }) }, icon("refresh", "ic sm"));
   const step = (d) => h("button", { class: "tb small", "aria-label": `Tempo ${d > 0 ? "+" : "−"}5 %`, title: `${d > 0 ? "+" : "−"}5 %`, onclick: () => player.set({ tempo: Math.max(0.25, Math.min(2, Math.round((player.snap.tempo + d * 0.05) * 100) / 100)) }) }, d > 0 ? "+5" : "−5");
   const sec1 = h("section", {}, h("h4", {}, "Tempo and key"),
     row("Tempo", step(-1), tempo, step(1), tempoOut, reset("tempo")),
     row("Transpose", semi, semiOut, reset("transpose")),
-    t?.camelot ? h("div", { class: "pr-note" }, `${t.shifted_camelot || t.camelot} as the deck plays it. Practice transposing is only for listening: it is not written to the card.`) : null);
+    t?.camelot ? h("div", { class: "pr-note" }, `${t.shifted_camelot || t.camelot} as the deck plays it, and as you hear it here. Practice transposing comes on top, only for listening: it is not written to the card.`) : null);
 
   // Click
   const sel = (opts, label, key) => bind(h("select", { "aria-label": label, onchange: (e) => player.set({ click: { [key]: e.target.value } }) }, opts.map(([v, l]) => h("option", { value: v }, l))), (x) => x.click[key]);

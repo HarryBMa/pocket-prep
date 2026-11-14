@@ -59,6 +59,7 @@
     <symbol id="i-nudge" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></symbol>
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
     <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.17 2.83a2.83 2.83 0 0 0-4 0L4 16l-1 5 5-1L21.17 6.83a2.83 2.83 0 0 0 0-4z"/></symbol>
   </defs>
 </svg>
@@ -89,6 +90,7 @@
       </div>
     </div>
     <span class="spacer"></span>
+    <button class="tb" id="prepareAll" aria-label="Prepare everything" title="Prepare everything: analyse what isn't, make the stems each track's intent asks for, convert what won't play"><svg class="ic"><use href="#i-zap"/></svg><span class="nm">Prepare</span></button>
     <button class="tb" id="jobsBtn" aria-haspopup="dialog" aria-controls="jobsPanel" aria-expanded="false" aria-label="Analysis queue" title="Analysis queue">
       <svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-bg" cx="12" cy="12" r="9"/><circle class="ring-fg" id="jobsRing" cx="12" cy="12" r="9" transform="rotate(-90 12 12)"/></svg>
       <svg class="ic"><use href="#i-jobs"/></svg><span id="jobsDot" class="dot corner"></span><span id="jobsLabel" class="badge"></span></button>
@@ -299,7 +301,7 @@
 
 <div id="menu" class="menu" role="menu" hidden></div>
 <div id="jobsPanel" class="drawer" role="dialog" aria-label="Jobs" hidden>
-  <div class="drawer-head"><b>Jobs</b><span class="spacer"></span><button class="ghost small" id="prepareAll" title="Analyse what isn't, make the stems each track's intent asks for, convert what won't play">Prepare everything</button><button class="ghost small" id="clearJobs">Clear finished</button><button class="ghost small icon-btn" id="closeJobs" aria-label="Close jobs"><svg class="ic sm"><use href="#i-x"/></svg></button></div>
+  <div class="drawer-head"><b>Jobs</b><span class="spacer"></span><button class="ghost small" id="clearJobs">Clear finished</button><button class="ghost small icon-btn" id="closeJobs" aria-label="Close jobs"><svg class="ic sm"><use href="#i-x"/></svg></button></div>
   <div id="jobsList"></div>
 </div>
 
