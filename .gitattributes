@@ -4,3 +4,7 @@
 *.icns binary
 *.woff2 binary
 tests/fixtures/** binary
+# Pulse files are byte-identical to the firmware (MD5s in native/pulse/MANIFEST.md): git must not touch their line endings
+native/pulse/pulse_beat.h -text
+native/pulse/pulse_beat.cpp -text
+native/pulse/pulse_weights.h -text
