@@ -523,7 +523,7 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
     let before = load_analysis(track_id);
     let mut a = analyse_audio(&audio, stems_ref.as_ref(), range);
     if a["grid_source"] == "clubcraft" && !a["grid_disagreement"].is_null() {
-        eprintln!("track {track_id}: Pulse and ClubCraft disagree on the tempo ({}); kept ClubCraft's grid", a["grid_disagreement"]);
+        eprintln!("track {track_id}: PULSE001 and ClubCraft disagree on the tempo ({}); kept ClubCraft's grid", a["grid_disagreement"]);
     }
     let (lead_s, tail_s) = quiet_edges(&audio);
     let clip = clip_pct(&audio);

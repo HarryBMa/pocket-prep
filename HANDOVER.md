@@ -31,8 +31,9 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
 - `analysis.rs`: ClubCraft's `clubcraft-analysis` (MIT/Apache, pinned commit) at the file's own rate:
   beat grid, key (EDM profiles), loudness, energy, sections. We add the rekordbox waveforms and our
   auto cues (A start, B first drop, C breakdown, D outro; phrase lines, <= 1 per 16-bar phrase).
-  Analysis VERSION 7 (see "Beat grid: Pulse" below); older analyses are redone at startup.
-- `pulse.rs` + `native/pulse/`: Pulse, the DECK001 firmware's own beat / downbeat tracker (model p13), compiled by
+  Analysis VERSION 7 (see "Beat grid: PULSE001" below); older analyses are redone at startup.
+- `pulse.rs` + `native/pulse/`: PULSE001 (formerly Pulse; the code, files, JSON field `pulse` and the value
+  `grid_source: "pulse"` keep the old name), the DECK001 firmware's own beat / downbeat tracker (model p13), compiled by
   `build.rs` with the `cc` crate (MSVC `/O2 /fp:fast`, else `-O3 -ffast-math`: about 10x faster than unoptimised).
 - `stems.rs`: ClubCraft's `clubcraft-stems` (htdemucs, Quality::Fast): CoreML on Mac if the
   .mlmodelc exists, DirectML on Windows only if its self-check vs CPU passes, else CPU (~41 s per
@@ -46,25 +47,25 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
 - `deck.rs`: OTA over Wi-Fi (reqwest), wired flash with the espflash library (no Python/esptool).
 - `jobs.rs`: cpu / gpu / io worker lanes.
 
-## Beat grid: Pulse with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)
+## Beat grid: PULSE001 with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)
 - **Why:** the deck reads the grid from the stick's PQTZ instead of analysing a prepared track, so the stick should carry
-  the grid the deck would compute. Pulse's beats sit about 3 ms from the kicks (ClubCraft's 15-20 ms).
-- **Choice** (`analysis::choose_grid`): Pulse's grid when its tempo agrees with ClubCraft's within 1.5 % at 1:1, 2:1 or
+  the grid the deck would compute. PULSE001's beats sit about 3 ms from the kicks (ClubCraft's 15-20 ms).
+- **Choice** (`analysis::choose_grid`): PULSE001's grid when its tempo agrees with ClubCraft's within 1.5 % at 1:1, 2:1 or
   1:2, folded into the BPM range by halving / doubling (the bar line stays the bar line). Otherwise (3:2, 3:4,
-  unrelated) ClubCraft's grid, with the disagreement recorded and logged (`eprintln!`). No ClubCraft grid: Pulse's.
-  No steady Pulse grid: ClubCraft's. Pulse runs with the deck's defaults (double-time rule on, phase stage off,
+  unrelated) ClubCraft's grid, with the disagreement recorded and logged (`eprintln!`). No ClubCraft grid: PULSE001's.
+  No steady PULSE001 grid: ClubCraft's. PULSE001 runs with the deck's defaults (double-time rule on, phase stage off,
   whole-BPM snap 0.02): do not change them for anything written to a stick.
 - **Analysis JSON:** `grid_source` ("pulse" | "clubcraft"), `grid_disagreement` (null or `{pulse_bpm, clubcraft_bpm,
-  ratio}`), `pulse` (null when Pulse found no steady grid, else `{bpm, raw_bpm, on_grid, bar_share, beat_peaks, halved,
+  ratio}`), `pulse` (null when PULSE001 found no steady grid, else `{bpm, raw_bpm, on_grid, bar_share, beat_peaks, halved,
   grid_activation, bar_vote_margin, tempo_doubt, bar_doubt, ms}`). The track row has `grid_source`,
   `grid_disagreement`, `tempo_doubt`, `bar_doubt` (db.rs columns, in `TRACK_COLUMNS`).
 - **Flags** (`ui/app.js` `gridDoubts`, constant `GRID_DOUBT`): `tempo_doubt >= 0.35` (tempo may be double or half;
   flags about 1 track in 25, catches about a quarter of the wrong tempos, half of the flagged are wrong),
   `bar_doubt >= 0.35` (beat 1 may be wrong; about 1 in 9, catches almost half of the wrong bar lines), and a recorded
   disagreement. They appear in needs-attention and in the ready ring's grid segment, only while the grid is neither
-  confirmed by ear nor nudged, and the doubts only when Pulse's grid is the one used. `on_grid` does not predict
+  confirmed by ear nor nudged, and the doubts only when PULSE001's grid is the one used. `on_grid` does not predict
   faults: never use it as a quality light. The two formulas were fitted for p13: new weights, refit them.
-- **native/pulse is copied from the Pulse package; replace, never edit; check the MD5s** in `native/pulse/MANIFEST.md`.
+- **native/pulse is copied from the PULSE001 package; replace, never edit; check the MD5s** in `native/pulse/MANIFEST.md`.
   `.gitattributes` marks the three firmware files `-text` so git keeps their bytes (pulse_weights.h has CRLF).
 - **Same as the deck's C++** (14 Nov, `dump_library_for_pulse_cli` with the snap off, then the deck build
   `F:\needle\pulse_passfail\p13_w24_l6_p4bal\pulse_cli.exe <id>.f32 44100 3 0 1 0`):
@@ -81,10 +82,10 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   are in `C:\Users\Harry\pulse_dump` (decoded music: never commit them).
 - **Harry's library after the VERSION 7 re-analysis** (14 Nov, 28 tracks): grid_source pulse 28, clubcraft 0,
   disagreements 0; tempo flag 0, bar-line flag 2 (#58 I See You 35 %, #51 Coming Back For More 47 %).
-- **Known test failure:** `pulse_cross_check_chooses_the_grid` (ported from the old pulse-grid branch) expects Pulse to
+- **Known test failure:** `pulse_cross_check_chooses_the_grid` (ported from the old pulse-grid branch) expects PULSE001 to
   lock 3:4 on the 174 BPM synthetic signal and a recorded disagreement. p13 finds no steady grid there (pulse_cli
   agrees: raw 180.6 BPM, on_grid 0.25), so ClubCraft's grid is used without a disagreement. The rule itself is covered
-  by `choose_grid_cross_check_rules` (made-up Pulse results, including a 3:4 lock). Decide whether to change the
+  by `choose_grid_cross_check_rules` (made-up PULSE001 results, including a 3:4 lock). Decide whether to change the
   174 case or find a signal p13 locks 3:4 on.
 
 ## Card format decisions

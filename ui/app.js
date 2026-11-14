@@ -351,24 +351,24 @@ function findDuplicates() {
 // track list already knows. "Convert for the deck" makes a copy the deck can play and clears the first one.
 // A lossy file under 192 kbps (the export's dry run says the same).
 const lowBitrate = (t) => /\.(mp3|m4a|aac|ogg|opus)$/i.test(t.path || "") && t.bitrate > 0 && t.bitrate < 192;
-// Pulse's two confidence numbers (analysis: pulse.tempo_doubt / bar_doubt, chances 0-1, fitted for model p13 on
+// PULSE001's two confidence numbers (analysis: pulse.tempo_doubt / bar_doubt, chances 0-1, fitted for model p13 on
 // tracks it never trained on). At 0.35 the tempo flag marks about 1 track in 25 (a quarter of the wrong tempos; half
 // of the flagged ones are wrong) and the bar-line flag about 1 in 9 (almost half of the wrong bar lines).
 const GRID_DOUBT = { tempo: 0.35, bar: 0.35 };
 // What may be wrong with the analysed grid, short (for the ready ring) and long (for the needs-attention list).
-// Nothing once the DJ confirmed the grid by ear or nudged it. The doubts describe Pulse's grid, so they count only
-// when Pulse's grid is the one used.
+// Nothing once the DJ confirmed the grid by ear or nudged it. The doubts describe PULSE001's grid, so they count only
+// when PULSE001's grid is the one used.
 function gridDoubts(t) {
   if (!t.analysed_at || t.grid_ok_at || t.grid_offset_ms || t.downbeat_shift) return [];
   const out = [], pct = (x) => Math.round(x * 100);
   if (t.grid_source === "pulse" && t.tempo_doubt >= GRID_DOUBT.tempo)
-    out.push({ short: "tempo may be double or half", long: `Tempo may be double or half (Pulse: ${pct(t.tempo_doubt)} % chance): check the BPM by ear` });
+    out.push({ short: "tempo may be double or half", long: `Tempo may be double or half (PULSE001: ${pct(t.tempo_doubt)} % chance): check the BPM by ear` });
   if (t.grid_source === "pulse" && t.bar_doubt >= GRID_DOUBT.bar)
-    out.push({ short: "beat 1 may be in the wrong place", long: `Beat 1 may be in the wrong place (Pulse: ${pct(t.bar_doubt)} % chance): check the bar line` });
+    out.push({ short: "beat 1 may be in the wrong place", long: `Beat 1 may be in the wrong place (PULSE001: ${pct(t.bar_doubt)} % chance): check the bar line` });
   let d = null;
   try { d = t.grid_disagreement ? (typeof t.grid_disagreement === "string" ? JSON.parse(t.grid_disagreement) : t.grid_disagreement) : null; } catch {}
-  if (d) out.push({ short: "Pulse and ClubCraft disagree on the tempo",
-    long: `Pulse and ClubCraft disagree on the tempo (${fmtBpm(d.pulse_bpm)} vs ${fmtBpm(d.clubcraft_bpm)} BPM): ClubCraft's grid is used` });
+  if (d) out.push({ short: "PULSE001 and ClubCraft disagree on the tempo",
+    long: `PULSE001 and ClubCraft disagree on the tempo (${fmtBpm(d.pulse_bpm)} vs ${fmtBpm(d.clubcraft_bpm)} BPM): ClubCraft's grid is used` });
   return out;
 }
 function issues(t) {
