@@ -27,8 +27,9 @@ use crate::{config, db, mood, stems};
 
 pub const COLS_PER_S: f64 = 150.0;
 /// Bump when results change; older analyses are redone at startup (3 = ClubCraft + phrase cues,
-/// 4 = mood features, 5 = mix-in / mix-out points, 6 = stem activity per section for the transition check).
-pub const VERSION: i64 = 6;
+/// 4 = mood features, 5 = mix-in / mix-out points, 6 = stem activity per section for the transition check,
+/// 7 = Pulse grid (p13) with the ClubCraft cross-check).
+pub const VERSION: i64 = 7;
 
 pub fn load_analysis(track_id: i64) -> Option<Value> {
     let text = std::fs::read_to_string(config::analysis_dir().join(format!("{track_id}.json"))).ok()?;
@@ -401,9 +402,18 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     let duration_ms = mono.len() as f64 / sr as f64 * 1000.0;
     let [peak, lo, mid, hi] = band_envelopes(&mono, sr);
 
-    // Grid: ClubCraft gives a tempo and its anchor downbeat. Ours is the first beat at or
-    // after 0 plus which beat (0-3) of the bar that is, as rekordbox's PQTZ counts.
-    let g = r.grid.unwrap_or(clubcraft_core::BeatGrid::new(120.0, 0.0));
+    // Grid: Pulse (the tracker the DECK001 firmware runs, same code and weights) on the mix, when it finds a steady
+    // grid, so a prepared stick carries the grid the deck would compute. Otherwise ClubCraft's grid. Ours is the first
+    // beat at or after 0 plus which beat (0-3) of the bar that is, as rekordbox's PQTZ counts.
+    // threads 0 = cores - 1 (at most 3): the cpu job lane runs one analysis at a time.
+    let t_pulse = std::time::Instant::now();
+    let pulse = crate::pulse::analyse(&audio.left, &audio.right, sr, 0);
+    let pulse_ms = t_pulse.elapsed().as_secs_f64() * 1000.0;
+    let (g, grid_source, grid_disagreement) = choose_grid(pulse.as_ref(), r.grid.as_ref(), bpm_range);
+    let round3 = |x: f64| (x * 1000.0).round() / 1000.0;
+    let pulse_diag = pulse.map(|p| json!({"bpm": p.bpm, "raw_bpm": p.raw_bpm, "on_grid": p.on_grid, "bar_share": p.bar_share,
+        "beat_peaks": p.beat_peaks, "halved": p.halved, "grid_activation": p.grid_activation, "bar_vote_margin": p.bar_vote_margin,
+        "tempo_doubt": round3(p.tempo_doubt()), "bar_doubt": round3(p.bar_doubt()), "ms": pulse_ms.round()}));
     let beat = 60.0 / g.bpm;
     let n = (g.downbeat / beat).floor();
     let first = g.downbeat - n * beat;
@@ -418,6 +428,9 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     let first_downbeat = if bpb == 4 { ms(g.downbeat) } else { ms(first + downbeat_index as f64 * beat) };
     json!({
         "version": VERSION,
+        // Where the grid came from ("pulse" | "clubcraft"), the tempos when the two disagreed (ClubCraft's grid was
+        // then used), and Pulse's own numbers (null when it found no steady grid).
+        "grid_source": grid_source, "grid_disagreement": grid_disagreement, "pulse": pulse_diag,
         "bpm": g.bpm, "period_ms": beat * 1000.0, "first_beat_ms": first * 1000.0,
         "downbeat_index": downbeat_index, "beats_per_bar": bpb, "duration_ms": duration_ms,
         "key": r.key.map(|k| k.name()), "camelot": r.key.map(|k| k.camelot()),
@@ -438,6 +451,37 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
         "mood_features": mood::features_json(&mood_features(&r, &lo, &mid, &hi, stems.is_some())),
         "waveforms": waveforms(&peak, &lo, &mid, &hi),
     })
+}
+
+/// Which grid the track gets. Pulse's when its tempo agrees with ClubCraft's within 1.5 % at the same tempo, half or
+/// double time (its beats sit about 3 ms from the kicks, ClubCraft's 15-20 ms). Otherwise (3:2, 3:4 or unrelated:
+/// Pulse's rare 3:4 lock) ClubCraft's grid is kept and the disagreement returned. With no ClubCraft grid Pulse's is
+/// used; with no steady Pulse grid ClubCraft's. Pulse's tempo is folded into the BPM range by halving or doubling,
+/// which keeps its bar line as the bar line.
+fn choose_grid(pulse: Option<&crate::pulse::PulseGrid>, cc: Option<&clubcraft_core::BeatGrid>, bpm_range: (f64, f64))
+    -> (clubcraft_core::BeatGrid, &'static str, Option<Value>) {
+    let fold = |bpm: f64, first: f64| {
+        let (lo, hi) = bpm_range;
+        let mut b = bpm;
+        // Doubling first, then halving (bounded): a range narrower than an octave ends at or below its top.
+        for _ in 0..8 { if b < lo { b *= 2.0 } }
+        for _ in 0..8 { if b > hi { b /= 2.0 } }
+        clubcraft_core::BeatGrid::new(b, first)
+    };
+    match (pulse, cc) {
+        (Some(p), Some(c)) if p.bpm > 0.0 && c.bpm > 0.0 => {
+            let ratio = p.bpm / c.bpm;
+            if [1.0, 2.0, 0.5].iter().any(|k| (ratio / k - 1.0).abs() <= 0.015) {
+                (fold(p.bpm, p.first_downbeat_s), "pulse", None)
+            } else {
+                let round = |x: f64, k: f64| (x * k).round() / k;
+                (clubcraft_core::BeatGrid::new(c.bpm, c.downbeat), "clubcraft",
+                 Some(json!({"pulse_bpm": round(p.bpm, 100.0), "clubcraft_bpm": round(c.bpm, 100.0), "ratio": round(ratio, 1000.0)})))
+            }
+        }
+        (Some(p), None) if p.bpm > 0.0 => (fold(p.bpm, p.first_downbeat_s), "pulse", None),
+        _ => (cc.copied().unwrap_or(clubcraft_core::BeatGrid::new(120.0, 0.0)), "clubcraft", None),
+    }
 }
 
 /// The numbers the mood is worked out from (see mood.rs). Shares are of the whole track.
@@ -478,6 +522,9 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
     let range = (config::setting_f64("bpm_min").max(40.0), config::setting_f64("bpm_max").max(60.0));
     let before = load_analysis(track_id);
     let mut a = analyse_audio(&audio, stems_ref.as_ref(), range);
+    if a["grid_source"] == "clubcraft" && !a["grid_disagreement"].is_null() {
+        eprintln!("track {track_id}: Pulse and ClubCraft disagree on the tempo ({}); kept ClubCraft's grid", a["grid_disagreement"]);
+    }
     let (lead_s, tail_s) = quiet_edges(&audio);
     let clip = clip_pct(&audio);
     // The mood embedding (Needle Tags) when the model is installed; without it the mood comes from the nine numbers.
@@ -565,6 +612,59 @@ mod tests {
 
     /// The nudge moves every exported beat by the offset, keeps the grid normalised, and shifts
     /// the bar start by whole beats.
+    /// The grid choice itself, with made-up Pulse results: agreement at 1:1, 2:1 and 1:2 (within 1.5 %) takes Pulse's
+    /// grid folded into the range; a 3:4 lock keeps ClubCraft's and records the disagreement; no Pulse grid keeps ClubCraft's.
+    #[test]
+    fn choose_grid_cross_check_rules() {
+        let pulse = |bpm: f64| crate::pulse::PulseGrid { bpm, raw_bpm: bpm, first_downbeat_s: 0.25, bar_share: 1.0, on_grid: 1.0,
+            beat_peaks: 100, analysed_s: 60.0, integer_tempo: true, halved: false, beat_parity: 1.0, grid_activation: 0.9,
+            bar_vote_margin: 0.5, phase_offset_s: 0.0, phase_spread_s: 0.0, phase_beats: 0, phase_shift_s: 0.0 };
+        let cc = clubcraft_core::BeatGrid::new(174.0, 0.1);
+        let range = (85.0, 175.0);
+        let (g, src, dis) = choose_grid(Some(&pulse(174.5)), Some(&cc), range);
+        assert_eq!((src, dis.is_none(), g.bpm, g.downbeat), ("pulse", true, 174.5, 0.25));
+        let (g, src, _) = choose_grid(Some(&pulse(87.0)), Some(&cc), range);   // half time agrees; already in range
+        assert_eq!((src, g.bpm), ("pulse", 87.0));
+        let (g, src, _) = choose_grid(Some(&pulse(64.0)), Some(&clubcraft_core::BeatGrid::new(128.0, 0.0)), range);   // folded up
+        assert_eq!((src, g.bpm, g.downbeat), ("pulse", 128.0, 0.25));
+        let (g, src, dis) = choose_grid(Some(&pulse(130.5)), Some(&cc), range);   // 3:4 lock
+        assert_eq!((src, g.bpm, g.downbeat), ("clubcraft", 174.0, 0.1));
+        let d = dis.expect("disagreement recorded");
+        assert_eq!((d["pulse_bpm"].as_f64(), d["clubcraft_bpm"].as_f64(), d["ratio"].as_f64()), (Some(130.5), Some(174.0), Some(0.75)));
+        let (_, src, dis) = choose_grid(Some(&pulse(176.0)), Some(&cc), range);   // 1.15 % off: still agrees
+        assert_eq!((src, dis.is_none()), ("pulse", true));
+        let (_, src, dis) = choose_grid(Some(&pulse(177.0)), Some(&cc), range);   // 1.7 % off: disagrees
+        assert_eq!((src, dis.is_some()), ("clubcraft", true));
+        let (g, src, dis) = choose_grid(None, Some(&cc), range);
+        assert_eq!((src, dis.is_none(), g.bpm), ("clubcraft", true, 174.0));
+        let (g, src, _) = choose_grid(Some(&pulse(124.0)), None, range);
+        assert_eq!((src, g.bpm), ("pulse", 124.0));
+    }
+
+    /// The Pulse cross-check: where Pulse and ClubCraft agree (124 BPM) Pulse's grid is used; where Pulse locks 3:4
+    /// (174 BPM synthetic) ClubCraft's grid is kept and the disagreement recorded.
+    #[test]
+    fn pulse_cross_check_chooses_the_grid() {
+        let cases = [(124.0, 44100u32, "pulse"), (174.0, 44100, "clubcraft")];
+        for (bpm, sr, want) in cases {
+            let y = crate::testaudio::music(sr, 60.0, bpm, 0.1, crate::testaudio::A_MINOR);
+            let a = analyse_audio(&AudioBuffer::new(sr, y.clone(), y), None, (85.0, 175.0));
+            assert_eq!(a["grid_source"].as_str(), Some(want), "{bpm}@{sr}: pulse {} grid_disagreement {}", a["pulse"], a["grid_disagreement"]);
+            assert!(a["pulse"]["on_grid"].is_number(), "{bpm}@{sr}: pulse diagnostics missing");
+            if want == "clubcraft" {
+                let d = &a["grid_disagreement"];
+                assert!(d["pulse_bpm"].is_number() && d["clubcraft_bpm"].is_number() && d["ratio"].is_number(), "{bpm}@{sr}: {d}");
+                assert!((a["bpm"].as_f64().unwrap() - bpm).abs() < 0.05, "{bpm}@{sr}: kept ClubCraft's tempo, got {}", a["bpm"]);
+            } else {
+                assert!(a["grid_disagreement"].is_null(), "{bpm}@{sr}: unexpected disagreement {}", a["grid_disagreement"]);
+                for k in ["tempo_doubt", "bar_doubt"] {
+                    let v = a["pulse"][k].as_f64().unwrap_or(-1.0);
+                    assert!((0.0..=1.0).contains(&v), "{bpm}@{sr}: pulse.{k} = {}", a["pulse"][k]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn user_grid_nudge() {
         let a = json!({"first_beat_ms": 100.0, "period_ms": 500.0, "downbeat_index": 1, "duration_ms": 4000.0, "bpm": 120.0});
