@@ -55,6 +55,7 @@ roformer = ["dep:watershed-separation"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"   # compiles native/pulse (Pulse beat tracker) with the C++ compiler
 
 # Lean installer: one codegen unit with fat LTO, symbols stripped. Panics unwind (no `panic = "abort"`): the RoFormer
 # engine reports a GPU failure (no adapter, a buffer the device can't allocate) as a panic that its caller catches and
