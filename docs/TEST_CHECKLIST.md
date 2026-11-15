@@ -121,3 +121,13 @@ Sound itself is silent in the preview. On **Your PC** listen for real.
 
 ---
 When something fails, note: what you did, what you expected, what happened, Windows / Mac / Linux, and any message.
+
+## MIDI learn (Settings)
+- [ ] **Controller** (Your PC): plug in a MIDI controller; Settings, MIDI learn: it is listed (one controller is picked by itself). Press anything: "Last: Note 36 · ch 1 · value 127" updates.
+- [ ] **New map**: the first time, DKPRP asks for a map name. "Map" lists it after the first learned control.
+- [ ] **Learn a button**: Play / pause, Learn, press a button: the row shows "Note 36 · ch 1" and Button (note). Undo in the toast takes it back.
+- [ ] **Learn an encoder**: Browse (scroll), Learn, turn the encoder both ways: Encoder (1 / 127) or (1 / 65) is chosen from what it sent. Turning only one way gives a hint; a fader gives a warning.
+- [ ] **Same control twice**: learn one control for two actions: the toast says both will happen.
+- [ ] **Export .map**: saves the file; it opens in a text editor as `note 1 36 play_toggle gate` lines. On the deck: `DECK001_MIDI_MAP=/path/to/file.map`, and the control works.
+- [ ] **Stick**: export the library: `POCKETDECK/midi/<name>.map` is on the card.
+- [ ] **Delete**: deletes the map; Undo restores it.

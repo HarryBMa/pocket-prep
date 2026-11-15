@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, convert, deck, jobs, library, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, convert, deck, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -670,6 +670,37 @@ async fn pick(Json(b): Json<Value>) -> R {
     }).await
 }
 
+// ── MIDI learn (midi.rs) ─────────────────────────────────────────────────────
+
+async fn midi_inputs() -> R { blocking(|| Ok(midi::inputs()?)).await }
+async fn midi_open(Json(b): Json<Value>) -> R {
+    let name = b["name"].as_str().unwrap_or("").to_string();
+    blocking(move || Ok(midi::open(&name)?)).await
+}
+async fn midi_events(Query(q): Query<std::collections::HashMap<String, String>>) -> Json<Value> {
+    Json(midi::events(q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0)))
+}
+async fn midi_maps() -> R { blocking(|| Ok(midi::list_maps()?)).await }
+async fn midi_map_get(P(name): P<String>) -> R { blocking(move || Ok(midi::read_map(&name)?)).await }
+async fn midi_map_put(P(name): P<String>, Json(b): Json<Value>) -> R {
+    let rows = b["rows"].as_array().cloned().unwrap_or_default();
+    blocking(move || Ok(midi::write_map(&name, &rows)?)).await
+}
+async fn midi_map_delete(P(name): P<String>) -> R { blocking(move || Ok(midi::delete_map(&name)?)).await }
+/// Save one map anywhere (a save dialog in the desktop app), to copy it to the deck.
+async fn midi_map_save_as(P(name): P<String>) -> R {
+    let Some(app) = APP.get().cloned() else { return Err(ApiError(StatusCode::BAD_REQUEST, "Only in the desktop app".into())) };
+    blocking(move || {
+        let m = midi::read_map(&name)?;
+        let n = m["name"].as_str().unwrap_or("map").to_string();
+        let text = midi::map_text(&n, m["rows"].as_array().map(|v| v.as_slice()).unwrap_or(&[]))?;
+        let Some(dest) = app.dialog().file().set_file_name(format!("{n}.map")).add_filter("DECK001 MIDI map", &["map"])
+            .blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(json!({"saved": null})) };
+        std::fs::write(&dest, text)?;
+        Ok(json!({"saved": dest.to_string_lossy()}))
+    }).await
+}
+
 // ── Static UI ────────────────────────────────────────────────────────────────
 
 async fn static_file(uri: axum::http::Uri) -> Response {
@@ -739,6 +770,12 @@ pub fn router() -> Router {
         .route("/api/deck/ports", get(deck_ports))
         .route("/api/deck/flash", post(deck_flash))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/midi/inputs", get(midi_inputs))
+        .route("/api/midi/open", post(midi_open))
+        .route("/api/midi/events", get(midi_events))
+        .route("/api/midi/maps", get(midi_maps))
+        .route("/api/midi/maps/{name}", get(midi_map_get).put(midi_map_put).delete(midi_map_delete))
+        .route("/api/midi/maps/{name}/save_as", post(midi_map_save_as))
         .route("/api/system", get(system))
         .route("/api/models", get(|| async { let mut s = models::status(); s["roformer"] = roformer::status(); Json(s) }).post(|| async { blocking(|| Ok(json!({"job": models::fetch()?}))).await }))
         .route("/api/models/roformer", post(|| async { blocking(|| Ok(json!({"job": roformer::fetch()?}))).await }))

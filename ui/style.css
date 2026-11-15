@@ -694,3 +694,16 @@ thead th[data-sort] { position: sticky; }
 .col-grip { position: absolute; top: 0; right: -3px; width: 8px; height: 100%; cursor: col-resize; z-index: 3; }
 .col-grip:hover, .col-grip:active { background: linear-gradient(to right, transparent 3px, var(--line-strong) 3px, var(--line-strong) 5px, transparent 5px); }
 @media (max-width: 1240px) { #prepareAll .nm { display: none; } #prepareAll { width: 40px; padding: 0; } }
+
+/* MIDI learn (Settings; ui/midi.js) */
+.midi-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.midi-row .field { display: flex; align-items: center; gap: 6px; }
+.midi-last { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-left: auto; }
+.midi-table { font-size: 12.5px; margin: 6px 0 8px; }
+.midi-table th { position: static; }
+.midi-table td { padding: 4px 8px; height: 36px; max-width: none; }
+.midi-table tr.learning td { background: var(--accent-soft); }
+.midi-ctl { font-variant-numeric: tabular-nums; margin-right: 8px; }
+.midi-wait { color: var(--accent-text); font-weight: 500; }
+.midi-act { text-align: right; white-space: nowrap; }
+.small-print { font-size: 12px; max-width: 70ch; }

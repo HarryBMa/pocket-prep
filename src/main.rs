@@ -19,6 +19,7 @@ mod export;
 mod jobs;
 mod library;
 mod meter;
+mod midi;
 mod models;
 mod player;
 mod pulse;

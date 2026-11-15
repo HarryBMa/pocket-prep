@@ -13,6 +13,7 @@
 //!   POCKETDECK/stems.json                  which stem file belongs to which track
 //!   POCKETDECK/STEMS/xxxxxxxx.flac         8-channel FLAC stems: drums, bass, other, vocals
 //!   POCKETDECK/analysis/xxxxxxxx.json      phrases, energy, key (for autopilot), key_shift
+//!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
@@ -605,6 +606,7 @@ fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool,
     let pd = root.join("POCKETDECK");
     std::fs::create_dir_all(&pd)?;
     let n_stems = stem_manifest.len();
+    crate::midi::copy_to_card(&pd)?;
     std::fs::write(pd.join("stems.json"), serde_json::to_string_pretty(&json!({"version": 3, "tracks": stem_manifest}))?)?;
     let warn = warnings(&tracks);
     progress(0.98, "Reading the card back");
