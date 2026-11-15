@@ -432,6 +432,7 @@ function readiness(t) {
   out.push(t.hot_cues ? seg("cues", "ok", `${plural(t.hot_cues, "hot cue")}`) : t.analysed_at ? seg("cues", "todo", "No hot cues") : seg("cues", "na", "Cues: after analysis"));
   const q = stemQuality(t);
   const stemsDone = q?.grade === "poor" ? seg("stems", "bad", `Stems are poor: ${q.notes[0] || "don't rely on them live"}`) : q?.grade === "usable" ? seg("stems", "ok", `Stems usable (${q.notes[0] || "see the track"})`) : seg("stems", "ok", "Stems ready");
+  if (t.stems_model) stemsDone.text += ` (made with ${t.stems_model})`;
   if (wantsStems(t)) out.push(t.stems === "done" ? stemsDone : sj?.status === "running" ? seg("stems", "busy", `Making stems ${Math.round(sj.progress * 100)}%`)
     : t.stems === "queued" || sj?.status === "queued" ? seg("stems", "busy", "Stems queued") : t.stems === "failed" ? seg("stems", "bad", "Stems failed") : seg("stems", "todo", `No stems yet (${intentOf(t)[1]} needs them)`));
   else out.push(seg("stems", "na", t.stems === "done" ? "Stems ready (not needed for this intent)" : "Stems not needed for this intent"));
@@ -2324,7 +2325,8 @@ function renderSystem() {
   $("#system").replaceChildren(h("span", { class: "k" }, "Application"), h("span", {}, `DKPRP ${s.version || ""}`),
     h("span", { class: "k" }, "Player"), playerRow,
     h("span", { class: "k" }, "Device"), h("span", {}, "DECK001"),
-    h("span", { class: "k" }, "Stems model"), model,
+    h("span", { class: "k" }, "Stems model"), state.settings?.stems_engine === "needle" && m && !m.present
+      ? h("span", { class: "muted" }, "Not needed: Needle (NEEDLE001) is built in") : model,
     h("span", { class: "k" }, "Library and stems"), h("span", {}, s.data_dir || ""));
 }
 function loadModels() { return api("/api/models").then((m) => { state.models = m; renderSystem(); }).catch(() => {}); }

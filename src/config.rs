@@ -31,7 +31,8 @@ pub fn defaults() -> Value {
         "deck_address": "http://192.168.4.1",
         "bpm_min": 85,                  // BPM range used when halving/doubling detected tempo
         "bpm_max": 175,
-        "stems_engine": "demucs",       // demucs (fast, 4 stems, small) or roformer (GPU, 6 stems folded to 4, 350 MB model, optional)
+        "stems_engine": "demucs",       // demucs (fast, 4 stems, small), roformer (GPU, 6 stems folded to 4, 350 MB model, optional) or
+                                        // needle (the deck's own model: CPU, 4 stems, built in, less clean than htdemucs)
         "target_lufs": -9.0,            // loudness the deck should play tracks at; the export writes the gain to get there
     })
 }

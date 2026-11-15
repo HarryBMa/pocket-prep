@@ -90,7 +90,7 @@ mod imp {
     pub fn separate(_: &clubcraft_audio::AudioBuffer, _: &(dyn Fn(f32) + Sync), _: &(dyn Fn() -> bool + Sync)) -> Result<Split> { Err(anyhow!("This build doesn't include the RoFormer engine")) }
 }
 
-pub use imp::{built, installed, separate};
+pub use imp::{built, installed, name, separate};
 
 fn deinterleave(s: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let (mut l, mut r) = (Vec::with_capacity(s.len() / 2), Vec::with_capacity(s.len() / 2));

@@ -105,7 +105,9 @@ pub fn conn() -> MutexGuard<'static, Connection> {
                             // grid_source: "pulse" | "clubcraft"; grid_disagreement: JSON {pulse_bpm, clubcraft_bpm, ratio} when
                             // the two trackers disagreed on the tempo; tempo_doubt / bar_doubt: Pulse's chance (0-1) that its
                             // tempo / bar line is wrong (pulse.rs). All from the analysis.
-                            ("grid_source", "TEXT"), ("grid_disagreement", "TEXT"), ("tempo_doubt", "REAL"), ("bar_doubt", "REAL")] {
+                            ("grid_source", "TEXT"), ("grid_disagreement", "TEXT"), ("tempo_doubt", "REAL"), ("bar_doubt", "REAL"),
+                            // stems_model: the model that made the stems file (htdemucs, BS-RoFormer SW, NEEDLE001); NULL = before this.
+                            ("stems_model", "TEXT")] {
             let has: bool = c.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name=?").unwrap()
                 .exists([col]).unwrap();
             if !has {

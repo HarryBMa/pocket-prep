@@ -312,18 +312,61 @@ pub fn padded_range(range_ms: (f64, f64), frames: usize, rate: u32) -> (usize, u
     (start, (b + pad).min(frames), a - start)
 }
 
-/// Run the chosen engine on `audio` (44.1 kHz stereo): RoFormer on the GPU when asked for and installed (falling back
-/// to htdemucs, with a note in the job, when it can't start), else htdemucs. Returns the deck's four stems and, from
-/// RoFormer, the three kept apart.
-fn run_engine(audio: &clubcraft_audio::AudioBuffer, roformer: bool, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync))
-              -> Result<(StemAudio, Option<crate::roformer::Extra>)> {
-    if roformer {
+/// The stems engines (Settings > Stems > Engine). htdemucs is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// ClubCraft's htdemucs (ONNX; CoreML / DirectML / CPU): the quality default.
+    Demucs,
+    /// Watershed's BS-RoFormer SW on the GPU (optional download), six stems folded to four.
+    Roformer,
+    /// NEEDLE001, the deck's own model (src/needle.rs): CPU, built in, the stems the deck makes; less clean.
+    Needle,
+}
+
+impl Engine {
+    /// The engine the setting asks for. RoFormer only when its model is installed (else htdemucs, as before).
+    pub fn chosen() -> Engine {
+        match crate::config::load_settings().get("stems_engine").and_then(Value::as_str) {
+            Some("roformer") if crate::roformer::installed() => Engine::Roformer,
+            Some("needle") => Engine::Needle,
+            _ => Engine::Demucs,
+        }
+    }
+}
+
+/// Needle loaded once (about 50 ms; the weights are in the app). The stems lane runs one track at a time.
+static NEEDLE: Mutex<Option<crate::needle::Needle>> = Mutex::new(None);
+
+/// Run the chosen engine on `audio` (44.1 kHz stereo): RoFormer on the GPU (falling back to htdemucs, with a note in
+/// the job, when it can't start), NEEDLE001 on the CPU, else htdemucs. Returns the deck's four stems, from RoFormer
+/// the three kept apart, and the model that actually made the stems (for `tracks.stems_model`).
+fn run_engine(audio: &clubcraft_audio::AudioBuffer, engine: Engine, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync))
+              -> Result<(StemAudio, Option<crate::roformer::Extra>, String)> {
+    if engine == Engine::Roformer {
         progress(0.03, "Loading RoFormer");
         match crate::roformer::separate(audio, &|p| progress(0.05 + 0.9 * p as f64, "Separating (RoFormer, GPU)"), cancel) {
-            Ok(split) => return Ok((split.four, split.extra)),
+            Ok(split) => return Ok((split.four, split.extra, crate::roformer::name())),
             Err(e) if cancel() => return Err(e),
             Err(e) => progress(0.03, &format!("RoFormer unavailable ({e}); using htdemucs")),
         }
+    }
+    if engine == Engine::Needle {
+        let mut g = NEEDLE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            progress(0.03, "Loading Needle");
+            *g = Some(crate::needle::Needle::open().map_err(|e| anyhow!("Needle: {e}"))?);
+        }
+        // threads 0: all cores but one (the stems lane runs one track at a time).
+        let res = g.as_mut().unwrap().separate(&audio.left, &audio.right, 0, |p| {
+            progress(0.05 + 0.9 * p, "Separating (NEEDLE001, CPU)");
+            !cancel()
+        });
+        return match res {
+            Ok(Some(stems)) => Ok((stems, None, crate::needle::MODEL.to_string())),
+            // The same error the Demucs path gives on cancel; the job code reads its own cancel flag.
+            Ok(None) => Err(anyhow::Error::new(clubcraft_stems::Cancelled)),
+            Err(e) => Err(anyhow!("Needle: {e}")),
+        };
     }
     let mut g = SEPARATOR.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
@@ -333,7 +376,7 @@ fn run_engine(audio: &clubcraft_audio::AudioBuffer, roformer: bool, progress: &(
     let sep = g.as_ref().unwrap();
     let backend = sep.backend_name();
     let mut report = |p: f32| { progress(0.05 + 0.9 * p as f64, &format!("Separating ({backend})")); !cancel() };
-    Ok((sep.separate(audio, &mut report)?.stems, None))
+    Ok((sep.separate(audio, &mut report)?.stems, None, "htdemucs".to_string()))
 }
 
 /// Separate a whole track, or only `range_ms` of it: the stems file keeps the whole track's length,
@@ -342,20 +385,22 @@ fn run_engine(audio: &clubcraft_audio::AudioBuffer, roformer: bool, progress: &(
 pub fn separate(track_id: i64, range_ms: Option<(f64, f64)>, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let t = db::track(track_id)?.ok_or_else(|| anyhow!("unknown track"))?;
     db::tx(|c| Ok(c.execute("UPDATE tracks SET stems='running' WHERE id=?", [track_id])?))?;
+    let mut model: Option<String> = None;   // the model that made the stems (htdemucs when RoFormer fell back)
     let res = (|| -> Result<()> {
         progress(0.01, "Loading audio");
         // Demucs only works at 44.1 kHz; other rates are converted for it (the card keeps the original file).
         let audio = clubcraft_audio::decode_file(Path::new(t["path"].as_str().unwrap_or("")), RATE)?;
-        let roformer = crate::config::load_settings().get("stems_engine").and_then(Value::as_str) == Some("roformer") && crate::roformer::installed();
+        let engine = Engine::chosen();
         let mut extra = None;
         let out: StemAudio = match range_ms {
-            None => { let (o, e) = run_engine(&audio, roformer, progress, cancel)?; extra = e; o }
+            None => { let (o, e, m) = run_engine(&audio, engine, progress, cancel)?; extra = e; model = Some(m); o }
             Some(r) => {
                 let frames = audio.left.len();
                 let (s, e, off) = padded_range(r, frames, RATE);
                 if e <= s { anyhow::bail!("The range is empty"); }
                 let part = clubcraft_audio::AudioBuffer::new(RATE, audio.left[s..e].to_vec(), audio.right[s..e].to_vec());
-                let (got, _) = run_engine(&part, roformer, progress, cancel)?;
+                let (got, _, m) = run_engine(&part, engine, progress, cancel)?;
+                model = Some(m);
                 // Place the range (without its context) into silence the length of the track.
                 let (ra, rb) = (s + off, (((r.1 / 1000.0) * RATE as f64).round() as usize).min(frames));
                 std::array::from_fn(|k| {
@@ -385,6 +430,9 @@ pub fn separate(track_id: i64, range_ms: Option<(f64, f64)>, progress: &(dyn Fn(
     let state = if res.is_ok() { "done" } else { "failed" };
     let range = range_ms.filter(|_| res.is_ok()).map(|(a, b)| json!([a.round(), b.round()]).to_string());
     db::tx(|c| Ok(c.execute("UPDATE tracks SET stems=?, stems_range=? WHERE id=?", rusqlite::params![state, range, track_id])?))?;
+    if res.is_ok() {
+        db::tx(|c| Ok(c.execute("UPDATE tracks SET stems_model=? WHERE id=?", rusqlite::params![model, track_id])?))?;
+    }
     res?;
     progress(1.0, "Done");
     Ok(())
@@ -396,7 +444,7 @@ pub fn remove(track_id: i64) -> Result<()> {
     for name in STEM_NAMES {
         let _ = std::fs::remove_file(preview_file(track_id, name));
     }
-    db::tx(|c| Ok(c.execute("UPDATE tracks SET stems='none', stems_range=NULL, stem_quality=NULL, first_vocal_ms=NULL WHERE id=?", [track_id])?))?;
+    db::tx(|c| Ok(c.execute("UPDATE tracks SET stems='none', stems_range=NULL, stem_quality=NULL, first_vocal_ms=NULL, stems_model=NULL WHERE id=?", [track_id])?))?;
     crate::vocals::remove(track_id);
     Ok(())
 }
@@ -507,5 +555,35 @@ mod tests {
             assert_eq!(num, n, "point {n} leads to frame {num}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NEEDLE001 against htdemucs on real library tracks (by numbers; listen in the app). Writes nothing: the stems
+    /// are made in memory and scored with DKPRP's own check (quality::assess). Picks one track per mood, or the ids in
+    /// STEMS_CMP_IDS (comma-separated). Run:
+    ///   cargo test --release -- --ignored needle_vs_demucs_on_library --nocapture
+    #[test]
+    #[ignore]
+    fn needle_vs_demucs_on_library() {
+        let ids: Vec<i64> = match std::env::var("STEMS_CMP_IDS") {
+            Ok(v) => v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            Err(_) => db::query("SELECT MIN(id) AS id FROM tracks WHERE deleted=0 AND analysed_at IS NOT NULL AND mood IS NOT NULL \
+                                 GROUP BY mood ORDER BY MIN(id) LIMIT 3", &[]).unwrap()
+                .iter().filter_map(|r| r["id"].as_i64()).collect(),
+        };
+        let quiet = |_: f64, _: &str| {};
+        let never = || false;
+        for id in ids {
+            let t = db::track(id).unwrap().unwrap();
+            let audio = clubcraft_audio::decode_file(Path::new(t["path"].as_str().unwrap_or("")), RATE).unwrap();
+            let secs = audio.left.len() as f64 / RATE as f64;
+            for engine in [Engine::Needle, Engine::Demucs] {
+                let t0 = std::time::Instant::now();
+                let (stems, _, model) = run_engine(&audio, engine, &quiet, &never).unwrap();
+                let took = t0.elapsed().as_secs_f64();
+                let q = crate::quality::assess(&audio, &stems, crate::quality::grid_for(id));
+                println!("CMP\t{id}\t{}\t{}\t{secs:.0}\t{model}\t{took:.1}\t{:.1}x\t{}\t{}", t["title"].as_str().unwrap_or(""),
+                         t["mood"].as_str().unwrap_or(""), secs / took, q["grade"], q["notes"]);
+            }
+        }
     }
 }

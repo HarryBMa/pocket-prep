@@ -31,7 +31,7 @@ struct Ui;
 pub const TRACK_COLUMNS: &str = "id, path, title, artist, album, genre, year, duration, bpm, musical_key, camelot, energy, \
     rating, color, comment, stems, analysed_at, added_at, artwork IS NOT NULL AS has_artwork, grid_offset_ms, downbeat_shift, key_shift, \
     mood, mood_manual, mood_conf, edited, lufs, lead_s, tail_s, mix_in_ms, mix_out_ms, intent, grid_ok_at, \
-    stems_range, stem_quality, clip_pct, first_vocal_ms, bitrate, sample_rate, beats_per_bar, practice, grid_source, grid_disagreement, tempo_doubt, bar_doubt, (SELECT COUNT(*) FROM cues WHERE cues.track_id = tracks.id AND slot > 0) AS hot_cues";
+    stems_range, stem_quality, stems_model, clip_pct, first_vocal_ms, bitrate, sample_rate, beats_per_bar, practice, grid_source, grid_disagreement, tempo_doubt, bar_doubt, (SELECT COUNT(*) FROM cues WHERE cues.track_id = tracks.id AND slot > 0) AS hot_cues";
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
@@ -125,7 +125,8 @@ fn queue_stems(track_ids: &[i64]) -> anyhow::Result<Vec<i64>> {
 /// `range_ms`: separate only that part of each track (a section), with context; the file stays whole.
 /// `force` separates again even when stems exist (a poor grade; a new run can come out differently).
 fn queue_stems_range(track_ids: &[i64], range_ms: Option<(f64, f64)>, force: bool) -> anyhow::Result<Vec<i64>> {
-    if !models::stems_ready() {
+    // Needle is built in: only htdemucs (and RoFormer's fallback) needs the downloaded model.
+    if crate::stems::Engine::chosen() != crate::stems::Engine::Needle && !models::stems_ready() {
         anyhow::bail!("The stems model isn't downloaded yet (Settings → System)");
     }
     if let Some((a, b)) = range_ms { if !(b > a && a >= 0.0) { anyhow::bail!("The range is empty"); } }
