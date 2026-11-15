@@ -18,6 +18,23 @@ fn main() {
         b.opt_level(3).flag("-ffast-math");
     }
     b.compile("pulse");
+
+    // Needle (NEEDLE001), the deck's stem separator: the same C++ as the firmware, weights compiled in
+    // (src/needle.rs include_bytes!s needle001.nwt). Same flags as Pulse: without them it is several times slower.
+    let mut n = cc::Build::new();
+    n.cpp(true).std("c++17").include("native/needle");
+    for f in ["native/needle/needle.cpp", "native/needle/needle_ffi.cpp"] {
+        n.file(f);
+        println!("cargo:rerun-if-changed={f}");
+    }
+    println!("cargo:rerun-if-changed=native/needle/needle.h");
+    println!("cargo:rerun-if-changed=native/needle/needle001.nwt");
+    if n.get_compiler().is_like_msvc() {
+        n.flag("/O2").flag("/fp:fast");
+    } else {
+        n.opt_level(3).flag("-ffast-math");
+    }
+    n.compile("needle");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-lib=pthread");   // std::thread on older glibc
     }
