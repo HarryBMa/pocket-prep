@@ -6,7 +6,8 @@
 //!   us:    `STATUS` | `PAIR <key>` | `CHECK <mac>` | `UPLOAD <ver> <size> <sha256> <mac>` (then `GO`, then bytes)
 //!          | `INSTALL <ver> <mac>` | `QUIT`;  deck: `OK <json>` | `ERR <message>`
 //! mac = HMAC-SHA256(key, nonce + "|" + message), hex. The key (32 random bytes) is ours, made on Pair and kept in
-//! `<data>/deck_link.key`; the deck keeps it only after someone presses PAIR on its Settings > NETWORK card.
+//! `<data>/deck_link.key`; the deck keeps it only after someone presses PAIR on its Settings > UPDATES card.
+//! Uploads and installs also need INSTALL FROM DKPRP switched on at the deck (off by default).
 //!
 //! An install: upload (the deck checks and stages it exactly like a USB stick), then ask. The deck installs only
 //! when playback is stopped, builds it, test-boots it and rolls back on failure; we wait for it to come back
@@ -133,7 +134,7 @@ pub fn status() -> Value {
     }
 }
 
-/// Start pairing: a new key; the deck shows the request on Settings > NETWORK. Returns the code to compare.
+/// Start pairing: a new key; the deck shows the request on Settings > UPDATES. Returns the code to compare.
 pub fn pair() -> Result<Value> {
     let mut key = [0u8; 32];
     getrandom::getrandom(&mut key).map_err(|e| anyhow!("No randomness: {e}"))?;
@@ -152,7 +153,10 @@ pub fn install(zip: &Path, version: &str, h: &crate::jobs::Handle) -> Result<Val
     let addr = address();
     let mut c = Conn::open(&addr, Duration::from_millis(2000))?;
     if !c.paired_here(Some(&key))? { bail!("DECK001 is not paired with this PC: press Pair"); }
-    if !c.dev { bail!("Turn on DEV SOURCE UPDATES on the deck (Settings › Updates)"); }
+    if !c.dev { bail!("Turn on DEV SOURCE UPDATES on the deck (Settings › UPDATES)"); }
+    if c.ok("STATUS")?["allowed"].as_bool() != Some(true) {
+        bail!("Turn on INSTALL FROM DKPRP on the deck (Settings › UPDATES); it is off by default");
+    }
     let from = c.running.clone();
     if version_key(version) <= version_key(&from) { bail!("The deck already runs {from}; {version} is not newer"); }
 
