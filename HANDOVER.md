@@ -38,6 +38,8 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
 - `stems.rs`: ClubCraft's `clubcraft-stems` (htdemucs, Quality::Fast): CoreML on Mac if the
   .mlmodelc exists, DirectML on Windows only if its self-check vs CPU passes, else CPU (~41 s per
   4:38 track). We write one 8-channel 16-bit 44.1 kHz FLAC per track (docs/STEMS_FORMAT.md v3).
+  Three engines (Settings > Stems > Engine, `stems::Engine`), see "Stems engines" below.
+- `needle.rs` + `native/needle/`: NEEDLE001, the deck's own stem separator, compiled by `build.rs` like Pulse.
 - `export/`: pdb.rs, anlz.rs (our writers; rekordcrate can't create a PDB yet, but the tests parse
   our output with it), usb.rs (card layout; removable drives only unless "Show all"; never the
   system drive; FAT32/exFAT only; deck-decodability warnings).
@@ -127,6 +129,34 @@ plays it; the engine falls back to Signalsmith below 50 % tempo, beyond ±12 sem
 the engine with no sound card (tests, CI). Needs ALSA dev
 headers (`libasound2-dev`) and libclang to build on Linux. NOT verified with a real sound card or on Windows / macOS:
 the audio path is tested with the null driver only.
+## Stems engines (15 Nov 2026)
+| Engine | Setting | When to use | Runs on |
+|---|---|---|---|
+| htdemucs (default) | `demucs` | best quality for the deck's four stems | DirectML (GPU) / CoreML / CPU; 174 MB model, downloaded once |
+| BS-RoFormer SW | `roformer` | six stems for the practice mixer; falls back to htdemucs if it can't start | GPU (Vulkan / Metal); 350 MB, optional download |
+| NEEDLE001 | `needle` | fast stems with nothing to download, and exactly the stems the deck makes (same C++, same weights) | CPU, built in (8.8 MB) |
+
+- **NEEDLE001's numbers (package MANIFEST):** SDR over the four stems, MUSDB18-HQ test 5.76 dB (drums 7.00 / bass 5.06 /
+  other 4.48 / vocals 6.52) against htdemucs_ft 8.98 dB, so about 3 dB less clean; MoisesDB test 6.97 dB. Weak spot: fast
+  hi-hats (2.7 % of hat hits on house tracks lose their attack). Kick and bass are its strongest stems.
+- **Which model made a track's stems:** `tracks.stems_model` (htdemucs, BS-RoFormer SW, NEEDLE001; htdemucs when RoFormer
+  fell back; NULL for stems made before 15 Nov). Shown in the ready ring ("made with NEEDLE001"). Not written into the FLAC
+  (the deck doesn't read it); the stems file format is unchanged.
+- **native/needle is copied from the Needle package; replace, never edit; check the MD5s** in `native/needle/MANIFEST.md`.
+  `.gitattributes` keeps the firmware files' bytes.
+- **Measured on this PC (15 Nov, `needle_vs_demucs_on_library`, in memory, nothing written):**
+
+  | Track id | Style (mood) | Length | NEEDLE001 time | speed | htdemucs time | speed | DKPRP stem check (both) |
+  |---|---|---|---|---|---|---|---|
+  | 1 | pop | 4:14 | 25.2 s | 10.1x | 14.0 s | 18.2x | good / good |
+  | 7 | deep | 4:38 | 26.2 s | 10.6x | 9.9 s | 28.1x | good / good |
+  | 46 | melodic | 9:14 | 51.6 s | 10.7x | 19.5 s | 28.4x | good / good |
+
+  NEEDLE001 runs about 10x real time on the CPU (faster than the package's 5-7x estimate; 4 threads there, cores - 1
+  here). htdemucs is faster still on this PC because DirectML runs it on the GPU (3080 Ti); on a CPU-only machine it
+  is about 6x (41 s for 4:38). DKPRP's own stem check grades all six "good": it catches broken separations (clipping,
+  silent or leaking stems), not the 3 dB quality gap, so judge Needle by ear.
+
 RoFormer stems engine (optional, Settings -> Stems -> Engine): Watershed's BS-RoFormer SW on burn + wgpu
 (vendor/watershed `roformer` + `separation`), `src/roformer.rs`, cargo feature `roformer` (default on; `--no-default-features`
 drops it). 6 stems; the deck's file folds guitar and piano into "other" and `<id>.extra.flac` keeps other / guitar / piano apart
