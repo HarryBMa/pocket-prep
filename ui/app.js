@@ -2262,9 +2262,10 @@ function renderDeckConn() {
       h("span", {}, h("b", {}, `DECK001 ${d.running}`), " · USB-C", d.paired_here ? " · paired" : ""),
       h("span", { class: "spacer" }),
       !d.paired_here ? h("button", { class: "primary small", disabled: pairing, onclick: pairDeck }, pairing ? "Waiting for the deck…" : "Pair") : null),
-    !d.dev ? h("div", { class: "alert-text" }, "DEV SOURCE UPDATES is off on the deck: turn it on in Settings › Updates.") : null,
+    !d.dev ? h("div", { class: "alert-text" }, "DEV SOURCE UPDATES is off on the deck: turn it on in Settings › UPDATES.") : null,
+    d.allowed === false ? h("div", { class: "alert-text" }, "INSTALL FROM DKPRP is off on the deck (it starts off): turn it on in Settings › UPDATES, next to DEV SOURCE UPDATES.") : null,
     d.install?.state === "waiting" ? h("div", { class: "alert-text" }, "Waiting: stop playback on the deck and it installs.") : null,
-    pairing ? h("div", { class: "pair-code" }, "On the deck: Settings › NETWORK. Check the code ", h("b", { class: "tnum" }, pairWatch.code), " and press PAIR.") : null);
+    pairing ? h("div", { class: "pair-code" }, "On the deck: Settings › UPDATES. Check the code ", h("b", { class: "tnum" }, pairWatch.code), " and press PAIR.") : null);
 }
 async function pairDeck() {
   try {
@@ -2290,8 +2291,9 @@ async function loadDeck() {
   const busy = state.jobs?.some((j) => j.kind === "deck_install" && isActive(j));
   fill($("#fwList"), list.length ? list.map((f, i) => {
     const running = d.reachable && d.running === f.version;
-    const canInstall = d.reachable && d.paired_here && d.dev && newer(f.version, d.running) && !busy;
+    const canInstall = d.reachable && d.paired_here && d.dev && d.allowed && newer(f.version, d.running) && !busy;
     const why = !d.reachable ? "Connect the deck over USB-C" : !d.paired_here ? "Pair with the deck first" : !d.dev ? "Turn on DEV SOURCE UPDATES on the deck"
+      : !d.allowed ? "Turn on INSTALL FROM DKPRP on the deck"
       : !newer(f.version, d.running) ? `The deck runs ${d.running}` : busy ? "An install is running" : `Install ${f.version} on DECK001`;
     const sel = h("select", { "aria-label": `USB stick for ${f.version}` },
       ...(usable.length ? usable.map((x) => h("option", { value: x.root }, `${x.label || "USB"} (${x.root.replace(/\\$/, "")})`))

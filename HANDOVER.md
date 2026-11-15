@@ -62,11 +62,12 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   Patches (`DECK001_2.2.134h3.zip`) are refused: diffs for review. Dropping a `DECK001_*.zip` on the window adds it.
   **Install** (`deck_link.rs`, DKPRP LINK, deck firmware 2.2.135+ `dkprp_link.cpp`): TCP to the deck's USB-C cable
   link only (USB Ethernet `usb0`, 10.12.194.1:47011, setting `deck_link`). Pair once: a random key, the deck shows a
-  6-digit code on Settings > NETWORK (the Mac updater's pairing card), PAIR on the deck keeps it; our copy is
+  6-digit code on Settings > UPDATES (the Mac updater's pairing card), PAIR on the deck keeps it; our copy is
   `<data>/deck_link.key`. Upload + install are HMAC-SHA256 over a per-connection nonce. The deck stages the ZIP with
   its own dev_source_update/boot_release_state (same as a USB stick), installs only when playback is stopped, builds
   (make -j1), test-boots and rolls back on failure; the job (own `deck` lane) waits up to 45 min for the deck to
-  come back on the new version and reports a rollback with the deck's reason. Needs DEV SOURCE UPDATES on.
+  come back on the new version and reports a rollback with the deck's reason. Needs DEV SOURCE UPDATES and
+  INSTALL FROM DKPRP on the deck (Settings > UPDATES; INSTALL FROM DKPRP is off by default, set only at the deck).
   First install of 2.2.135 itself: "Put on stick" + BUILD & INSTALL on the deck. The firmware patch
   (DECK001_v2.2.135_dkprp_link.patch: dkprp_link.{h,cpp}, a hook in deck_application.cpp, tests) is for the
   firmware's owner to review. The deck's other update paths (DKUP/1 serial, Ethernet peer OTA) need packages
