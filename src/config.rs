@@ -28,6 +28,7 @@ pub const DECK_EXTENSIONS: &[&str] = &["mp3", "wav", "flac"];
 pub fn defaults() -> Value {
     json!({
         "auto_analyse": true,           // analyse tracks as soon as they are imported
+        "deck_link": "10.12.194.1:47011", // DECK001 over the USB-C cable (src/deck_link.rs; firmware 2.2.135+)
         "bpm_min": 85,                  // BPM range used when halving/doubling detected tempo
         "bpm_max": 175,
         "stems_engine": "demucs",       // demucs (fast, 4 stems, small), roformer (GPU, 6 stems folded to 4, 350 MB model, optional) or

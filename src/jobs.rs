@@ -1,7 +1,8 @@
 //! A small background job queue, so analysis and stems never block the UI.
 //!
-//! Three worker threads ("lanes"): cpu (analysis), gpu (stems) and io (export,
-//! deck updates), so a long stem run doesn't hold up analysing new imports.
+//! Four worker threads ("lanes"): cpu (analysis), gpu (stems), io (export) and deck (installing
+//! DECK001 firmware, which waits for the deck to build for many minutes), so a long run on one
+//! never holds up the others.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -59,7 +60,7 @@ static NEXT: AtomicI64 = AtomicI64::new(1);
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.get_or_init(|| {
         let mut lanes = HashMap::new();
-        for lane in ["cpu", "gpu", "io"] {
+        for lane in ["cpu", "gpu", "io", "deck"] {
             let (tx, rx) = channel::<(i64, Work)>();
             lanes.insert(lane, tx);
             std::thread::Builder::new().name(format!("jobs-{lane}")).spawn(move || {

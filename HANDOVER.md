@@ -55,17 +55,24 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   lines are checked as the firmware checks them. Maps live in `<data>/midi/`, the export copies them to
   `POCKETDECK/midi/` (the firmware does not read them from there yet), "Export .map" saves one for `DECK001_MIDI_MAP`.
   The firmware is not Mixxx-derived (its docs say no Mixxx source); learning on the deck itself stays in the firmware.
-- `firmware.rs`: DECK001 firmware for the Raspberry Pi 4 deck, on a USB stick (DECK001 view). The deck installs a
-  full SOURCE release `DECK001_vX.Y.Z.zip` from the stick root: Settings > Updates > DEV SOURCE UPDATES > BUILD &
-  INSTALL, after which the Pi builds and installs it (firmware `tools/dev_source_update.py`, INSTALL_v2.2.134.md; the
-  deck needs dev source mode on, `dev-source-mode.enabled`). `check()` repeats the deck's own checks exactly (name,
-  16 MB, 15-1400 members, safe paths, no links, RELEASE_MANIFEST.json with size + SHA-256 per file, essential build
-  files, the version in firmware_version.cpp), so what DKPRP accepts the deck accepts. Kept in `<data>/firmware/`;
-  "Put on stick" copies unchanged and re-hashes the copy. Patches (`DECK001_2.2.134h3.zip`) are refused: diffs for
-  review. Dropping a `DECK001_*.zip` on the window adds it here. The ESP32-era `deck.rs` (.ddjota Wi-Fi OTA, espflash)
-  is gone, with its serialport/espflash crates. Not used: the firmware's DKUP/1 USB-serial updater (deck-updated,
-  Mac DECK Updater): it installs SIGNED ARM runtime ZIPs made on the brother's Mac, not available here.
-- `jobs.rs`: cpu / gpu / io worker lanes.
+- `firmware.rs` + `deck_link.rs`: DECK001 firmware for the Raspberry Pi 4 deck (DECK001 view).
+  `firmware.rs` keeps full SOURCE releases `DECK001_vX.Y.Z.zip` in `<data>/firmware/`; `check()` repeats the deck's
+  own checks exactly (firmware `tools/dev_source_update.py`: name, 16 MB, 15-1400 members, safe paths, no links,
+  RELEASE_MANIFEST.json with size + SHA-256 per file, essential build files, version in firmware_version.cpp).
+  Patches (`DECK001_2.2.134h3.zip`) are refused: diffs for review. Dropping a `DECK001_*.zip` on the window adds it.
+  **Install** (`deck_link.rs`, DKPRP LINK, deck firmware 2.2.135+ `dkprp_link.cpp`): TCP to the deck's USB-C cable
+  link only (USB Ethernet `usb0`, 10.12.194.1:47011, setting `deck_link`). Pair once: a random key, the deck shows a
+  6-digit code on Settings > NETWORK (the Mac updater's pairing card), PAIR on the deck keeps it; our copy is
+  `<data>/deck_link.key`. Upload + install are HMAC-SHA256 over a per-connection nonce. The deck stages the ZIP with
+  its own dev_source_update/boot_release_state (same as a USB stick), installs only when playback is stopped, builds
+  (make -j1), test-boots and rolls back on failure; the job (own `deck` lane) waits up to 45 min for the deck to
+  come back on the new version and reports a rollback with the deck's reason. Needs DEV SOURCE UPDATES on.
+  First install of 2.2.135 itself: "Put on stick" + BUILD & INSTALL on the deck. The firmware patch
+  (DECK001_v2.2.135_dkprp_link.patch: dkprp_link.{h,cpp}, a hook in deck_application.cpp, tests) is for the
+  firmware's owner to review. The deck's other update paths (DKUP/1 serial, Ethernet peer OTA) need packages
+  signed on the brother's Mac and are not used. Tested: deck_link unit test + the Rust client against the C++
+  deck service (pair, upload, staging, install, restart, rollback) on the host; not yet on a real Pi.
+- `jobs.rs`: cpu / gpu / io / deck worker lanes.
 
 ## Beat grid: PULSE001 with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)
 - **Why:** the deck reads the grid from the stick's PQTZ instead of analysing a prepared track, so the stick should carry

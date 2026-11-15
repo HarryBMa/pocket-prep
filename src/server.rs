@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, convert, firmware, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, convert, deck_link, firmware, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -629,6 +629,21 @@ async fn firmware_add(req: Request) -> R {
     }
     Err(ApiError(StatusCode::BAD_REQUEST, "No file sent".into()))
 }
+/// DECK001 over the USB-C cable (src/deck_link.rs): status, pairing, install from DKPRP.
+async fn deck_status() -> R { blocking(|| Ok(deck_link::status())).await }
+async fn deck_pair() -> R { blocking(|| Ok(deck_link::pair()?)).await }
+async fn deck_install(Json(b): Json<Value>) -> R {
+    let name = b["name"].as_str().unwrap_or("").to_string();
+    let (path, version) = blocking(move || {
+        let p = firmware::dir().join(&name);
+        let info = firmware::check(&p)?;
+        Ok(json!([p, info["version"]]))
+    }).await.map(|Json(v)| (PathBuf::from(v[0].as_str().unwrap_or("")), v[1].as_str().unwrap_or("").to_string()))?;
+    let id = jobs::submit("deck_install", &format!("Install DECK001 {version}"), "deck", None, move |h| {
+        Ok(Some(deck_link::install(&path, &version, h)?))
+    });
+    Ok(Json(json!({"job": id})))
+}
 fn rand_suffix() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) }
 
 // ── Settings, system, file pickers ───────────────────────────────────────────
@@ -759,6 +774,9 @@ pub fn router() -> Router {
         .route("/api/firmware", get(firmware_list).post(firmware_add))
         .route("/api/firmware/{name}", delete(firmware_remove))
         .route("/api/firmware/to_stick", post(firmware_to_stick))
+        .route("/api/deck/status", get(deck_status))
+        .route("/api/deck/pair", post(deck_pair))
+        .route("/api/deck/install", post(deck_install))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/midi/inputs", get(midi_inputs))
         .route("/api/midi/open", post(midi_open))

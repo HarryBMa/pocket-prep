@@ -509,11 +509,14 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 .deck-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 1.4fr); gap: 12px; align-items: start; }
 @media (max-width: 900px) { .deck-grid { grid-template-columns: 1fr; } }
 .fw-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
-.fw-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 180px) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.fw-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 150px) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .fw-row.newest { border-color: var(--accent); }
 .fw-id { display: flex; flex-direction: column; min-width: 0; } .fw-id b { font-family: var(--f-display); font-weight: 400; font-size: 18px; }
 .fw-id span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fw-actions { margin-bottom: 12px; }
+.deck-conn { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.conn-row { display: flex; align-items: center; gap: 8px; } .conn-row .spacer { flex: 1; }
+.pair-code b { font-family: var(--f-display); font-size: 18px; letter-spacing: .08em; margin: 0 2px; }
 .dev-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
 .settings-grid { display: grid; grid-template-columns: minmax(300px, 460px) minmax(0, 1fr); gap: 12px; align-items: start; }
 .form fieldset { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; }

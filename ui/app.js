@@ -2024,12 +2024,18 @@ function renderJobs() {
     : [h("p", { class: "muted", style: "padding:12px" }, "Nothing running.")]));
 }
 function renderInlineJobs() {
-  for (const [slot, kind] of [["#exportJob", "export"], ["#otaJob", "ota"], ["#flashJob", "flash"]]) {
+  for (const [slot, kind] of [["#exportJob", "export"], ["#deckJob", "deck_install"]]) {
     const j = state.jobs.find((x) => x.kind === kind);
     const el = $(slot);
     if (!el) continue;
     if (!j) { el.replaceChildren(); continue; }
     el.replaceChildren(jobEl(j));
+    // An install that just ended: show the deck as it is now.
+    if (kind === "deck_install" && !isActive(j) && state.deckJobSeen !== j.id) {
+      state.deckJobSeen = j.id;
+      if (j.status === "done") toast(`DECK001 now runs ${j.result?.installed}`);
+      if ($("#view-deck").classList.contains("active")) loadDeck();
+    }
     if (kind === "export" && j.status === "done" && j.result) {
       el.append(h("div", { class: "plan" }, h("b", {}, "Export complete"),
         h("div", {}, `Exported ${j.result.tracks} tracks (${j.result.copied} files copied), ${j.result.playlists} playlists, ${j.result.stems} with stems.` +
@@ -2228,30 +2234,76 @@ $("#doExport").addEventListener("click", async () => {
 });
 
 // ── Deck view (DECK001) ──────────────────────────────────────────────────────
-// Firmware for the Raspberry Pi 4 deck goes on a USB stick (src/firmware.rs); MIDI learn lives here too (ui/midi.js).
+// Firmware for the Raspberry Pi 4 deck: installed straight over the USB-C cable (src/deck_link.rs, deck 2.2.135+),
+// or put on a USB stick (src/firmware.rs). MIDI learn lives here too (ui/midi.js).
+const newer = (a, b) => { const x = a.split(".").map(Number), y = (b || "0.0.0").split(".").map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 async function checkDeck() {
-  state.firmware = await api("/api/firmware").catch(() => []);
+  [state.firmware, state.deck] = await Promise.all([api("/api/firmware").catch(() => []), api("/api/deck/status").catch((e) => ({ reachable: false, error: e.message }))]);
   renderDeckPill();
 }
 function renderDeckPill() {
-  const newest = state.firmware?.[0];
-  $("#deckDot").className = "dot corner" + (newest ? " ok" : "");
-  $("#deckPillLabel").textContent = newest ? `DECK001 firmware ${newest.version} ready` : "DECK001";
-  $("#deckPill").title = `DECK001${newest ? ` · firmware ${newest.version} ready for a stick` : ""} (opens Deck)`;
+  const d = state.deck, newest = state.firmware?.[0], ok = !!d?.reachable;
+  $("#deckDot").className = "dot corner" + (ok ? " ok" : "");
+  $("#deckPillLabel").textContent = ok ? `DECK001 ${d.running} connected` : newest ? `DECK001 firmware ${newest.version} ready` : "DECK001";
+  $("#deckPill").title = ok ? `DECK001 ${d.running} on USB-C${newest && newer(newest.version, d.running) ? ` · ${newest.version} ready to install` : ""} (opens Deck)`
+    : `DECK001 not connected${newest ? ` · firmware ${newest.version} ready` : ""} (opens Deck)`;
+}
+let pairWatch = null;
+function renderDeckConn() {
+  const d = state.deck || {}, box = $("#deckConn");
+  if (!d.reachable) {
+    fill(box, h("div", { class: "conn-row" }, h("span", { class: "dot" }), h("span", {}, h("b", {}, "Not connected. "),
+      "Plug this PC into the deck's USB-C port. Needs deck firmware 2.2.135 or newer (see below).")));
+    return;
+  }
+  const pairing = !!pairWatch;
+  fill(box,
+    h("div", { class: "conn-row" }, h("span", { class: "dot ok" }),
+      h("span", {}, h("b", {}, `DECK001 ${d.running}`), " · USB-C", d.paired_here ? " · paired" : ""),
+      h("span", { class: "spacer" }),
+      !d.paired_here ? h("button", { class: "primary small", disabled: pairing, onclick: pairDeck }, pairing ? "Waiting for the deck…" : "Pair") : null),
+    !d.dev ? h("div", { class: "alert-text" }, "DEV SOURCE UPDATES is off on the deck: turn it on in Settings › Updates.") : null,
+    d.install?.state === "waiting" ? h("div", { class: "alert-text" }, "Waiting: stop playback on the deck and it installs.") : null,
+    pairing ? h("div", { class: "pair-code" }, "On the deck: Settings › NETWORK. Check the code ", h("b", { class: "tnum" }, pairWatch.code), " and press PAIR.") : null);
+}
+async function pairDeck() {
+  try {
+    const r = await api("/api/deck/pair", { body: {} });
+    const started = Date.now();
+    pairWatch = { code: r.code };
+    renderDeckConn();
+    const tick = async () => {
+      state.deck = await api("/api/deck/status").catch(() => state.deck);
+      if (state.deck?.paired_here) { pairWatch = null; toast("Paired with DECK001"); return loadDeck(); }
+      if (Date.now() - started > 3 * 60e3) { pairWatch = null; toast("Pairing timed out: press Pair again", null, true); return loadDeck(); }
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick, 2000);
+  } catch (e) { pairWatch = null; fail(e); renderDeckConn(); }
 }
 async function loadDeck() {
   await checkDeck();
+  renderDeckConn();
   const drives = await api("/api/drives").catch(() => []);
-  const list = state.firmware;
-  const usable = drives.filter((d) => !d.problem);
+  const d = state.deck || {}, list = state.firmware;
+  const usable = drives.filter((x) => !x.problem);
+  const busy = state.jobs?.some((j) => j.kind === "deck_install" && isActive(j));
   fill($("#fwList"), list.length ? list.map((f, i) => {
+    const running = d.reachable && d.running === f.version;
+    const canInstall = d.reachable && d.paired_here && d.dev && newer(f.version, d.running) && !busy;
+    const why = !d.reachable ? "Connect the deck over USB-C" : !d.paired_here ? "Pair with the deck first" : !d.dev ? "Turn on DEV SOURCE UPDATES on the deck"
+      : !newer(f.version, d.running) ? `The deck runs ${d.running}` : busy ? "An install is running" : `Install ${f.version} on DECK001`;
     const sel = h("select", { "aria-label": `USB stick for ${f.version}` },
-      ...(usable.length ? usable.map((d) => h("option", { value: d.root }, `${d.label || "USB"} (${d.root.replace(/\\$/, "")}) · ${fmtBytes(d.free)} free`))
-                        : [h("option", { value: "" }, "No USB stick found")]));
+      ...(usable.length ? usable.map((x) => h("option", { value: x.root }, `${x.label || "USB"} (${x.root.replace(/\\$/, "")})`))
+                        : [h("option", { value: "" }, "No USB stick")]));
     return h("div", { class: "fw-row" + (i === 0 ? " newest" : "") },
-      h("div", { class: "fw-id" }, h("b", { class: "tnum" }, f.version), h("span", { class: "muted small-print" }, `${f.name} · ${(f.bytes / 1e6).toFixed(1)} MB${i === 0 ? " · newest" : ""}`)),
+      h("div", { class: "fw-id" }, h("b", { class: "tnum" }, f.version),
+        h("span", { class: "muted small-print" }, running ? "running on the deck" : `${f.name} · ${(f.bytes / 1e6).toFixed(1)} MB${i === 0 ? " · newest" : ""}`)),
+      h("button", { class: (canInstall ? "primary" : "ghost") + " small", disabled: !canInstall, title: why, onclick: async () => {
+        try { await api("/api/deck/install", { body: { name: f.name } }); pollJobs(); loadDeck(); } catch (e) { fail(e); }
+      } }, "Install"),
       sel,
-      h("button", { class: i === 0 ? "primary small" : "ghost small", disabled: !usable.length, onclick: async (e) => {
+      h("button", { class: "ghost small", disabled: !usable.length, title: "Copy to the stick's root for BUILD & INSTALL on the deck", onclick: async (e) => {
         if (!sel.value) return;
         e.target.disabled = true;
         try {
@@ -2261,11 +2313,11 @@ async function loadDeck() {
         } catch (err) { fail(err); }
         e.target.disabled = false;
       } }, "Put on stick"),
-      h("button", { class: "tb small", "aria-label": `Remove ${f.version} from DKPRP`, title: "Remove from DKPRP (not from any stick)", onclick: async () => {
+      h("button", { class: "tb small", "aria-label": `Remove ${f.version} from DKPRP`, title: "Remove from DKPRP (not from the deck or any stick)", onclick: async () => {
         await api(`/api/firmware/${encodeURIComponent(f.name)}`, { method: "DELETE" }).catch(fail);
         loadDeck();
       } }, icon("x", "ic sm")));
-  }) : [h("p", { class: "muted" }, "No firmware yet. Add a release ZIP from the firmware's owner.")]);
+  }) : [h("p", { class: "muted" }, "No firmware yet. Add a release ZIP (DECK001_vX.Y.Z.zip).")]);
 }
 async function addFirmware(body) {
   try {
@@ -2274,6 +2326,7 @@ async function addFirmware(body) {
     loadDeck();
   } catch (e) { fail(e); }
 }
+$("#deckRefresh").addEventListener("click", loadDeck);
 $("#deckPill").addEventListener("click", () => showView("deck"));
 $("#fwAdd").addEventListener("click", () => $("#fwFile").click());
 $("#fwFile").addEventListener("change", async () => {

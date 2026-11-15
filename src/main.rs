@@ -13,6 +13,7 @@ mod analysis;
 mod config;
 mod convert;
 mod db;
+mod deck_link;
 mod embed;
 mod export;
 mod firmware;
