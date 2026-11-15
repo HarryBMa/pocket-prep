@@ -12,6 +12,9 @@ and explain choices.
     POCKET_PREP_KNOWN_TRACKS=<dir> cargo test --release -- --ignored known_tracks   # real tracks
     tests/e2e.sh <export dir> <audio files...>    # import, analyse, stems, export, verify card
     npx @tauri-apps/cli@2 build         # installers (CI: .github/workflows/build.yml, Win + both Macs)
+                                        # Windows: NSIS, per-user (no admin), English/Swedish, Start menu "DKPRP",
+                                        # DirectML + VC++ runtime next to the exe (tools/prepare-windows-runtime.ps1).
+                                        # C: full? set CARGO_TARGET_DIR (and TMP/TEMP) to another drive.
 
 One-time: the Demucs model isn't in git (174 MB). Make it with uv (see the script's docstring):
 `uv run --with ... tools/export_demucs_onnx.py models` -> models/htdemucs.onnx + htdemucs.json.
@@ -46,13 +49,22 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
 - `ui/`: vanilla JS; waveform = wavesurfer.js 7 (vendored, BSD-3). Redesigned as DKPRP on
   2026-11-05: see docs/DKPRP_REDESIGN.md for the DOM ids app.js relies on and what kept its old name
   (crate, bundle id, data folder, env vars, and the `"app": "Pocket Prep"` marker in export.json).
-- `midi.rs` + `ui/midi.js`: MIDI learn (Settings). A controller plugged into this computer (`midir`, MIT) is learned
+- `midi.rs` + `ui/midi.js`: MIDI learn (DECK001 view, beside Firmware). A controller plugged into this computer (`midir`, MIT) is learned
   into the DECK001 firmware's own map format (`config/*.map`: `note|cc channel number action mode`, firmware
   `midi_input.cpp`). Actions and value modes are the firmware's (v2.2.134: 12 actions, deck 1 only, no LED output);
   lines are checked as the firmware checks them. Maps live in `<data>/midi/`, the export copies them to
   `POCKETDECK/midi/` (the firmware does not read them from there yet), "Export .map" saves one for `DECK001_MIDI_MAP`.
   The firmware is not Mixxx-derived (its docs say no Mixxx source); learning on the deck itself stays in the firmware.
-- `deck.rs`: OTA over Wi-Fi (reqwest), wired flash with the espflash library (no Python/esptool).
+- `firmware.rs`: DECK001 firmware for the Raspberry Pi 4 deck, on a USB stick (DECK001 view). The deck installs a
+  full SOURCE release `DECK001_vX.Y.Z.zip` from the stick root: Settings > Updates > DEV SOURCE UPDATES > BUILD &
+  INSTALL, after which the Pi builds and installs it (firmware `tools/dev_source_update.py`, INSTALL_v2.2.134.md; the
+  deck needs dev source mode on, `dev-source-mode.enabled`). `check()` repeats the deck's own checks exactly (name,
+  16 MB, 15-1400 members, safe paths, no links, RELEASE_MANIFEST.json with size + SHA-256 per file, essential build
+  files, the version in firmware_version.cpp), so what DKPRP accepts the deck accepts. Kept in `<data>/firmware/`;
+  "Put on stick" copies unchanged and re-hashes the copy. Patches (`DECK001_2.2.134h3.zip`) are refused: diffs for
+  review. Dropping a `DECK001_*.zip` on the window adds it here. The ESP32-era `deck.rs` (.ddjota Wi-Fi OTA, espflash)
+  is gone, with its serialport/espflash crates. Not used: the firmware's DKUP/1 USB-serial updater (deck-updated,
+  Mac DECK Updater): it installs SIGNED ARM runtime ZIPs made on the brother's Mac, not available here.
 - `jobs.rs`: cpu / gpu / io worker lanes.
 
 ## Beat grid: PULSE001 with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)

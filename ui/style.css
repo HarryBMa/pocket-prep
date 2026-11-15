@@ -506,21 +506,15 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 .step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line-strong); font-size: 11px; color: var(--ink-2); letter-spacing: 0; }
         align-items: stretch; gap: 4px; width: 100%; white-space: normal; position: relative; }
 .steps { margin: 0 0 12px; padding-left: 20px; } .steps li { margin: 3px 0; color: var(--ink-2); }
-.deck-grid { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 12px; align-items: start; }
-.device-status { display: flex; flex-direction: column; gap: 10px; }
-.dev-id { display: flex; align-items: center; gap: 12px; }
-.dev-id .glyph { width: 56px; height: 40px; border: 1.5px solid var(--line-strong); border-radius: 4px; position: relative; flex: none; }
-.dev-id .glyph::after { content: ""; position: absolute; right: 8px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; border: 1.5px solid var(--ink-3); }
-.dev-id.ok .glyph { border-color: var(--accent); }
-.dev-id b { font-family: var(--f-display); font-weight: 400; font-size: 18px; letter-spacing: .03em; display: block; }
+.deck-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 1.4fr); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .deck-grid { grid-template-columns: 1fr; } }
+.fw-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.fw-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 180px) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.fw-row.newest { border-color: var(--accent); }
+.fw-id { display: flex; flex-direction: column; min-width: 0; } .fw-id b { font-family: var(--f-display); font-weight: 400; font-size: 18px; }
+.fw-id span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fw-actions { margin-bottom: 12px; }
 .dev-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
-.recovery { margin-top: 4px; }
-.recovery summary { cursor: pointer; font-weight: 600; display: flex; gap: 10px; align-items: center; font-size: 13px; text-transform: uppercase; letter-spacing: .07em; }
-.recovery[open] summary { margin-bottom: 8px; }
-.recovery p { color: var(--ink-2); margin: 0 0 10px; max-width: 80ch; }
-.recovery-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
-.recovery-form label, .form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink-2); font-weight: 500; }
-.recovery-form select { min-width: 240px; } .recovery-form input { min-width: 300px; }
 .settings-grid { display: grid; grid-template-columns: minmax(300px, 460px) minmax(0, 1fr); gap: 12px; align-items: start; }
 .form fieldset { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; }
 .form legend { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; padding: 0; margin-bottom: 8px; }

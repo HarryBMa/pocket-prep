@@ -202,31 +202,22 @@
       <div class="page">
         <div class="page-head"><button class="tb" data-view="library" aria-label="Back to the library" title="Back (Esc)"><svg class="ic"><use href="#i-arrow-left"/></svg></button><h1>DECK001</h1></div>
         <div class="deck-grid">
-          <section class="panel device">
-            <div class="panel-head"><h2>Device</h2><span class="spacer"></span><button class="tb small" id="deckRefresh" aria-label="Check again" title="Check again"><svg class="ic sm"><use href="#i-refresh"/></svg></button></div>
-            <div id="deckStatus" class="device-status">Checking…</div>
-          </section>
-          <section class="panel">
-            <div class="panel-head"><h2>Firmware update</h2><span class="tag">Wi-Fi</span></div>
+          <section class="panel" id="fwPanel" aria-label="Firmware">
+            <div class="panel-head"><h2>Firmware</h2><span class="tag">USB stick</span></div>
+            <div id="fwList" class="fw-list"></div>
+            <div class="fw-actions">
+              <button class="ghost" id="fwAdd"><svg class="ic sm"><use href="#i-plus"/></svg>Add release ZIP…</button>
+              <input type="file" id="fwFile" accept=".zip" hidden>
+            </div>
             <ol class="steps">
-              <li><b>Wi-Fi Remote</b> on</li>
-              <li>Join the deck's <b>Wi-Fi</b> network</li>
-              <li>Signed <b>.ddjota</b> file</li>
+              <li>Add <b>DECK001_vX.Y.Z.zip</b>. It is checked here exactly as the deck checks it.</li>
+              <li><b>Put on stick</b>: the ZIP goes unchanged into the stick's root.</li>
+              <li>On the deck: <b>Settings › Updates › DEV SOURCE UPDATES › BUILD &amp; INSTALL</b>. The Pi builds and installs it, then shows the new version.</li>
             </ol>
-            <button class="primary" id="otaPick"><svg class="ic sm"><use href="#i-download"/></svg>Update file…</button>
-            <input type="file" id="otaFile" accept=".ddjota" hidden>
-            <div id="otaJob"></div>
+            <p class="muted small-print">Stop playback first. Keep the previous ZIP for going back. Patches (<i>DECK001_2.2.134h3.zip</i>) are diffs for review, not releases, and are refused.</p>
           </section>
+          <div id="deckMidi"></div>
         </div>
-        <details class="panel recovery">
-          <summary>USB recovery <span class="tag danger-tag">Overwrites firmware</span></summary>
-          <div class="recovery-form">
-            <label>UART port <select id="ports"></select></label>
-            <label>ESP-IDF build folder <input id="buildDir" placeholder="C:\…\build"></label>
-            <button class="danger" id="flashBtn">Flash over USB</button>
-          </div>
-          <div id="flashJob"></div>
-        </details>
       </div>
     </section>
 

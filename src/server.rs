@@ -5,7 +5,7 @@
 //! local address (stops websites using DNS rebinding to reach it).
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path as P, Query, Request};
+use axum::extract::{FromRequest, Multipart, Path as P, Query, Request};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, convert, deck, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, convert, firmware, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -599,44 +599,37 @@ async fn export(Json(b): Json<Value>) -> R {
     Ok(Json(json!({"job": id})))
 }
 
-// ── Deck ─────────────────────────────────────────────────────────────────────
+// ── Deck: DECK001 firmware (Raspberry Pi 4) ──────────────────────────────────
 
-async fn deck_status() -> R {
-    blocking(|| Ok(deck::status())).await
+async fn firmware_list() -> R { blocking(|| Ok(firmware::list()?)).await }
+async fn firmware_remove(P(name): P<String>) -> R { blocking(move || Ok(firmware::remove(&name)?)).await }
+async fn firmware_to_stick(Json(b): Json<Value>) -> R {
+    let (name, root) = (b["name"].as_str().unwrap_or("").to_string(), PathBuf::from(b["root"].as_str().unwrap_or("")));
+    blocking(move || Ok(firmware::put_on_stick(&name, &root)?)).await
 }
-
-async fn deck_ports() -> R {
-    blocking(|| Ok(json!(deck::serial_ports()))).await
-}
-
-async fn deck_ota(mut form: Multipart) -> R {
+/// Add a firmware ZIP: {"path"} (a dropped file) or a multipart "file" upload. The deck reads the file NAME, so the
+/// upload keeps its base name (never a path from the request).
+async fn firmware_add(req: Request) -> R {
+    let is_json = req.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    if is_json {
+        let Json(b): Json<Value> = Json::from_request(req, &()).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+        let path = PathBuf::from(b["path"].as_str().unwrap_or(""));
+        return blocking(move || Ok(firmware::add(&path)?)).await;
+    }
+    let mut form = Multipart::from_request(req, &()).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     while let Some(field) = form.next_field().await.map_err(anyhow::Error::from)? {
-        if field.name() != Some("file") {
-            continue;
-        }
-        // Keep only the base name of the upload, never a path from the request.
-        let name = std::path::Path::new(field.file_name().unwrap_or("update.ddjota")).file_name()
-            .map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "update.ddjota".into());
-        let dir = std::env::temp_dir().join(format!("pocketprep_ota_{}", std::process::id()));
+        if field.name() != Some("file") { continue; }
+        let name = std::path::Path::new(field.file_name().unwrap_or("firmware.zip")).file_name()
+            .map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "firmware.zip".into());
+        let dir = std::env::temp_dir().join(format!("dkprp_fw_{}_{}", std::process::id(), rand_suffix()));
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join(&name);
         std::fs::write(&tmp, field.bytes().await.map_err(anyhow::Error::from)?)?;
-        let id = jobs::submit("ota", &format!("Update deck: {name}"), "io", None, move |h| {
-            let report = |f: f64, m: &str| h.progress(f, m);
-            Ok(Some(deck::ota_upload(&tmp, &report)?))
-        });
-        return Ok(Json(json!({"job": id})));
+        return blocking(move || { let r = firmware::add(&tmp); let _ = std::fs::remove_dir_all(&dir); Ok(r?) }).await;
     }
     Err(ApiError(StatusCode::BAD_REQUEST, "No file sent".into()))
 }
-
-async fn deck_flash(Json(b): Json<Value>) -> R {
-    let (dir, port) = (PathBuf::from(b["build_dir"].as_str().unwrap_or("")), b["port"].as_str().unwrap_or("").to_string());
-    let id = jobs::submit("flash", &format!("Flash over USB ({port})"), "io", None, move |h| {
-        Ok(Some(deck::wired_flash(&dir, &port, &|f, m| h.progress(f, m))?))
-    });
-    Ok(Json(json!({"job": id})))
-}
+fn rand_suffix() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) }
 
 // ── Settings, system, file pickers ───────────────────────────────────────────
 
@@ -763,10 +756,9 @@ pub fn router() -> Router {
         .route("/api/drives", get(drives))
         .route("/api/export/plan", post(export_plan))
         .route("/api/export", post(export))
-        .route("/api/deck/status", get(deck_status))
-        .route("/api/deck/ota", post(deck_ota))
-        .route("/api/deck/ports", get(deck_ports))
-        .route("/api/deck/flash", post(deck_flash))
+        .route("/api/firmware", get(firmware_list).post(firmware_add))
+        .route("/api/firmware/{name}", delete(firmware_remove))
+        .route("/api/firmware/to_stick", post(firmware_to_stick))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/midi/inputs", get(midi_inputs))
         .route("/api/midi/open", post(midi_open))

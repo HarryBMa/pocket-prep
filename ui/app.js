@@ -995,8 +995,12 @@ async function importPaths(paths) {
 window.dkprpDrop = (kind, paths) => {
   document.body.classList.toggle("file-over", kind === "enter");
   if (kind !== "drop" || !paths?.length) return;
+  // DECK001 firmware ZIPs go to the Deck view, everything else to the library.
+  const fw = paths.filter((p) => /(^|[\\/])DECK001_[^\\/]*\.zip$/i.test(p)), rest = paths.filter((p) => !fw.includes(p));
+  if (fw.length) { showView("deck"); fw.reduce((q, p) => q.then(() => addFirmware({ path: p })), Promise.resolve()); }
+  if (!rest.length) return;
   showView("library");
-  importPaths(paths).catch(fail);
+  importPaths(rest).catch(fail);
 };
 // One way in: the + in the top bar asks "a folder or files?" right under itself.
 $("#importBtn").addEventListener("click", (e) => openMenu(e.currentTarget, [
@@ -2224,59 +2228,60 @@ $("#doExport").addEventListener("click", async () => {
 });
 
 // ── Deck view (DECK001) ──────────────────────────────────────────────────────
-// Status is checked at start-up, on the Deck view and on request: never on a timer.
+// Firmware for the Raspberry Pi 4 deck goes on a USB stick (src/firmware.rs); MIDI learn lives here too (ui/midi.js).
 async function checkDeck() {
-  const s = await api("/api/deck/status").catch((e) => ({ reachable: false, error: e.message }));
-  state.deck = s;
+  state.firmware = await api("/api/firmware").catch(() => []);
   renderDeckPill();
-  return s;
 }
 function renderDeckPill() {
-  const s = state.deck, ok = !!s?.reachable;
-  const f = s?.firmware || {}, ver = f.version || f.app_version;
-  $("#deckDot").className = "dot" + (s ? (ok ? " ok" : "") : " busy");
-  $("#deckPillLabel").textContent = !s ? "Checking" : ok ? `Connected${ver ? " · " + ver : ""}` : "Not connected";
-  $("#deckPill").classList.toggle("ok", ok);
-  $("#deckPill").title = `DECK001 ${!s ? "checking" : ok ? "connected" : "not connected"}${s?.address ? " at " + s.address : ""} (opens Deck)`;
+  const newest = state.firmware?.[0];
+  $("#deckDot").className = "dot corner" + (newest ? " ok" : "");
+  $("#deckPillLabel").textContent = newest ? `DECK001 firmware ${newest.version} ready` : "DECK001";
+  $("#deckPill").title = `DECK001${newest ? ` · firmware ${newest.version} ready for a stick` : ""} (opens Deck)`;
 }
 async function loadDeck() {
-  const box = $("#deckStatus");
-  box.replaceChildren(h("div", { class: "dev-state" }, h("span", { class: "dot busy" }), "Checking…"));
-  const s = await checkDeck();
-  const f = s.firmware || {};
-  const row = (k, v) => [h("dt", {}, k), h("dd", {}, v ?? "–")];
-  fill(box,
-    h("div", { class: "dev-id" + (s.reachable ? " ok" : "") }, h("span", { class: "glyph", "aria-hidden": "true" }),
-      h("div", {}, h("b", {}, "DECK001"),
-        h("span", { class: "dev-state" }, h("span", { class: "dot" + (s.reachable ? " ok" : "") }), s.reachable ? "Connected" : "Not reachable"))),
-    h("dl", { class: "kv" },
-      row("Address", s.address),
-      ...(s.reachable ? [row("Firmware", f.version || f.app_version || "?"), row("Project", f.project), row("Running partition", f.running_partition || f.slot),
-                         row("Image state", f.running_image_state)] : [])),
-    s.reachable && f.last_error ? h("div", { class: "alert-text" }, `Last update error: ${f.last_error}`) : null,
-  );
-  const ports = await api("/api/deck/ports").catch(() => []);
-  $("#ports").replaceChildren(...(ports.length ? ports.map((p) => h("option", { value: p.port }, `${p.port} – ${p.description}${p.espressif ? " (ESP32)" : ""}`)) : [h("option", { value: "" }, "No USB serial ports")]));
+  await checkDeck();
+  const drives = await api("/api/drives").catch(() => []);
+  const list = state.firmware;
+  const usable = drives.filter((d) => !d.problem);
+  fill($("#fwList"), list.length ? list.map((f, i) => {
+    const sel = h("select", { "aria-label": `USB stick for ${f.version}` },
+      ...(usable.length ? usable.map((d) => h("option", { value: d.root }, `${d.label || "USB"} (${d.root.replace(/\\$/, "")}) · ${fmtBytes(d.free)} free`))
+                        : [h("option", { value: "" }, "No USB stick found")]));
+    return h("div", { class: "fw-row" + (i === 0 ? " newest" : "") },
+      h("div", { class: "fw-id" }, h("b", { class: "tnum" }, f.version), h("span", { class: "muted small-print" }, `${f.name} · ${(f.bytes / 1e6).toFixed(1)} MB${i === 0 ? " · newest" : ""}`)),
+      sel,
+      h("button", { class: i === 0 ? "primary small" : "ghost small", disabled: !usable.length, onclick: async (e) => {
+        if (!sel.value) return;
+        e.target.disabled = true;
+        try {
+          const r = await api("/api/firmware/to_stick", { body: { name: f.name, root: sel.value } });
+          toast(`${f.name} is on the stick. On the deck: Settings › Updates › DEV SOURCE UPDATES › BUILD & INSTALL`);
+          if (r.others?.length) toast(`The stick also has ${r.others.join(", ")}: pick ${f.version} on the deck`, null, true);
+        } catch (err) { fail(err); }
+        e.target.disabled = false;
+      } }, "Put on stick"),
+      h("button", { class: "tb small", "aria-label": `Remove ${f.version} from DKPRP`, title: "Remove from DKPRP (not from any stick)", onclick: async () => {
+        await api(`/api/firmware/${encodeURIComponent(f.name)}`, { method: "DELETE" }).catch(fail);
+        loadDeck();
+      } }, icon("x", "ic sm")));
+  }) : [h("p", { class: "muted" }, "No firmware yet. Add a release ZIP from the firmware's owner.")]);
 }
-$("#deckRefresh").addEventListener("click", loadDeck);
+async function addFirmware(body) {
+  try {
+    const r = await api("/api/firmware", { body });
+    toast(`DECK001 ${r.version} checked (${r.files} files, every SHA-256 matches)`);
+    loadDeck();
+  } catch (e) { fail(e); }
+}
 $("#deckPill").addEventListener("click", () => showView("deck"));
-$("#otaPick").addEventListener("click", () => $("#otaFile").click());
-$("#otaFile").addEventListener("change", async () => {
-  const f = $("#otaFile").files[0];
+$("#fwAdd").addEventListener("click", () => $("#fwFile").click());
+$("#fwFile").addEventListener("change", async () => {
+  const f = $("#fwFile").files[0];
   if (!f) return;
   const fd = new FormData(); fd.append("file", f);
-  await api("/api/deck/ota", { body: fd }).catch(fail);
-  $("#otaFile").value = "";
-  pollJobs();
-});
-// Wired flashing overwrites the firmware, so it is the one action behind a typed confirmation.
-$("#flashBtn").addEventListener("click", async () => {
-  const port = $("#ports").value, dir = $("#buildDir").value.trim();
-  if (!port || !dir) return toast("Choose a port and a build folder", null, true);
-  const typed = await ask(`This overwrites the firmware on the device at ${port}. Type FLASH to continue.`, "", "Flash");
-  if (typed !== "FLASH") return;
-  await api("/api/deck/flash", { body: { port, build_dir: dir } }).catch(fail);
-  pollJobs();
+  $("#fwFile").value = "";
+  await addFirmware(fd);
 });
 
 // ── Settings view ────────────────────────────────────────────────────────────
@@ -2341,7 +2346,6 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   try {
     await api("/api/settings", { method: "PUT", body: v });
     toast("Settings saved");
-    if (v.deck_address !== state.settings.deck_address) { state.settings.deck_address = v.deck_address; checkDeck(); }
   } catch (err) { fail(err); }
 });
 

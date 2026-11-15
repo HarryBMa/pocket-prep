@@ -1,10 +1,29 @@
 {
-  "build": { "beforeBundleCommand": { "script": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/prepare-windows-runtime.ps1", "cwd": "." } },
+  "build": {
+    "beforeBundleCommand": {
+      "script": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/prepare-windows-runtime.ps1",
+      "cwd": "."
+    }
+  },
   "bundle": {
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installerHooks": "tools/windows-installer-hooks.nsh" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installerHooks": "tools/windows-installer-hooks.nsh",
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "Swedish"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "startMenuFolder": "DKPRP"
+      }
     }
   }
 }

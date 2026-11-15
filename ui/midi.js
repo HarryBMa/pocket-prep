@@ -1,4 +1,4 @@
-// MIDI learn (Settings): plug a MIDI controller into this computer, choose an action, press or turn the control.
+// MIDI learn (DECK001 view): plug a MIDI controller into this computer, choose an action, press or turn the control.
 // Maps are saved in the DECK001 firmware's own format (src/midi.rs, the firmware's config/*.map), copied to the stick
 // on export (POCKETDECK/midi/) and can be saved anywhere to copy to the deck (DECK001_MIDI_MAP).
 // Loaded after app.js: uses its helpers (h, $, api, toast, fail, icon).
@@ -30,7 +30,7 @@ function midiPanel() {
 
 async function midiInit() {
   if (!MIDI.built) {
-    const anchor = $("#view-settings .settings-grid > div");
+    const anchor = $("#deckMidi");
     if (!anchor) return;
     anchor.append(midiPanel());
     MIDI.built = true;
@@ -186,7 +186,7 @@ async function midiDeleteMap() {
 // Poll for MIDI messages while Settings is on screen: show the last one, and feed learning.
 async function midiPoll() {
   clearTimeout(MIDI.timer);
-  if (!$("#view-settings")?.classList.contains("active")) return;
+  if (!$("#view-deck")?.classList.contains("active")) return;
   try {
     const r = await api(`/api/midi/events?since=${MIDI.seq}`);
     if (r.seq < MIDI.seq) MIDI.seq = 0;                    // the app restarted
@@ -209,6 +209,6 @@ async function midiPoll() {
   MIDI.timer = setTimeout(midiPoll, MIDI.learning ? 40 : 120);
 }
 
-// Start when Settings opens (and keep it current while it stays open).
-new MutationObserver(() => { if ($("#view-settings")?.classList.contains("active")) midiInit().catch(fail); })
-  .observe(document.getElementById("view-settings"), { attributes: true, attributeFilter: ["class"] });
+// Start when the DECK001 view opens (and keep it current while it stays open).
+new MutationObserver(() => { if ($("#view-deck")?.classList.contains("active")) midiInit().catch(fail); })
+  .observe(document.getElementById("view-deck"), { attributes: true, attributeFilter: ["class"] });

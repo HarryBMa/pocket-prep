@@ -4,7 +4,13 @@
 
 ; Resolved now, while this file is being included: inside a macro, __FILEDIR__ would be
 ; the folder of the generated installer script instead.
-!define PP_REDIST "${__FILEDIR__}\..\target\redist"
+; An absolute CARGO_TARGET_DIR (a build on another drive) moves it to $CARGO_TARGET_DIR\redist, as the script does.
+!searchparse /noerrors "$%CARGO_TARGET_DIR%" ":\" PP_ABS_TARGET
+!ifdef PP_ABS_TARGET
+  !define PP_REDIST "$%CARGO_TARGET_DIR%\redist"
+!else
+  !define PP_REDIST "${__FILEDIR__}\..\target\redist"
+!endif
 
 !macro NSIS_HOOK_POSTINSTALL
   SetOutPath "$INSTDIR"

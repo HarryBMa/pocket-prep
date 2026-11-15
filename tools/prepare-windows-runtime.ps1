@@ -8,14 +8,16 @@
 #   vcruntime140.dll, vcruntime140_1.dll  deployment is allowed by Microsoft's redist terms
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
-$out = 'target\redist'
+$out = if ($env:CARGO_TARGET_DIR -match '^[A-Za-z]:\\') { Join-Path $env:CARGO_TARGET_DIR 'redist' } else { 'target\redist' }  # as windows-installer-hooks.nsh
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # DirectML: the file ort downloaded with ONNX Runtime (target\release\DirectML.dll links to it).
 # With `tauri build --target <triple>` the build lands in target\<triple>\release.
-$release = 'target\release'
-if ($env:TAURI_ENV_TARGET_TRIPLE -and (Test-Path "target\$env:TAURI_ENV_TARGET_TRIPLE\release\DirectML.dll")) {
-    $release = "target\$env:TAURI_ENV_TARGET_TRIPLE\release"
+# CARGO_TARGET_DIR moves the build elsewhere (e.g. another drive when C: is full).
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$release = "$target\release"
+if ($env:TAURI_ENV_TARGET_TRIPLE -and (Test-Path "$target\$env:TAURI_ENV_TARGET_TRIPLE\release\DirectML.dll")) {
+    $release = "$target\$env:TAURI_ENV_TARGET_TRIPLE\release"
 }
 $dml = Get-Item "$release\DirectML.dll" -ErrorAction SilentlyContinue
 if (-not $dml) {
