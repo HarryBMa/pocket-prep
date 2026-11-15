@@ -8,3 +8,7 @@ tests/fixtures/** binary
 native/pulse/pulse_beat.h -text
 native/pulse/pulse_beat.cpp -text
 native/pulse/pulse_weights.h -text
+# Needle files are byte-identical to the firmware (MD5s in native/needle/MANIFEST.md): git must not touch them
+native/needle/needle.h -text
+native/needle/needle.cpp -text
+native/needle/needle001.nwt binary
