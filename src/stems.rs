@@ -324,12 +324,14 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The engine the setting asks for. RoFormer only when its model is installed (else htdemucs, as before).
+    /// The engine that will run: the one the setting asks for when its model is here; otherwise htdemucs when it is
+    /// downloaded, otherwise NEEDLE001, which is built into the app. So stems can always be made.
     pub fn chosen() -> Engine {
+        let demucs = || if crate::models::stems_ready() { Engine::Demucs } else { Engine::Needle };
         match crate::config::load_settings().get("stems_engine").and_then(Value::as_str) {
             Some("roformer") if crate::roformer::installed() => Engine::Roformer,
             Some("needle") => Engine::Needle,
-            _ => Engine::Demucs,
+            _ => demucs(),
         }
     }
 }
@@ -347,7 +349,11 @@ fn run_engine(audio: &clubcraft_audio::AudioBuffer, engine: Engine, progress: &(
         match crate::roformer::separate(audio, &|p| progress(0.05 + 0.9 * p as f64, "Separating (RoFormer, GPU)"), cancel) {
             Ok(split) => return Ok((split.four, split.extra, crate::roformer::name())),
             Err(e) if cancel() => return Err(e),
-            Err(e) => progress(0.03, &format!("RoFormer unavailable ({e}); using htdemucs")),
+            Err(e) if crate::models::stems_ready() => progress(0.03, &format!("RoFormer unavailable ({e}); using htdemucs")),
+            Err(e) => {
+                progress(0.03, &format!("RoFormer unavailable ({e}); using NEEDLE001"));
+                return run_engine(audio, Engine::Needle, progress, cancel);
+            }
         }
     }
     if engine == Engine::Needle {

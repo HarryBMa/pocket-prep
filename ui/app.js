@@ -2320,13 +2320,14 @@ function renderSystem() {
       : rf.job ? h("span", { class: "muted" }, `Downloading ${Math.round(rf.job.progress * 100)}% · ${rf.job.message}`)
       : h("span", { class: "row-btns" }, h("span", { class: "muted", title: "The model's author declares no licence, so it is downloaded from where it is published, checked, converted here and never bundled" }, `Not downloaded (${Math.round(rf.bytes / 1e6)} MB once, 350 MB kept)`),
           h("button", { class: "small primary", onclick: () => api("/api/models/roformer", { body: {} }).then(() => { toast("Downloading the RoFormer model"); pollJobs(); loadModels(); }).catch(fail) }, "Download")),
-    rf && !rf.present && state.settings?.stems_engine === "roformer" ? h("span", { class: "muted" }, "Until it is here, stems are made with htdemucs.") : null,
+    rf && !rf.present && state.settings?.stems_engine === "roformer" ? h("span", { class: "muted" }, state.models?.stems_model?.present ? "Until it is here, stems are made with htdemucs." : "Until it is here, stems are made with NEEDLE001 (built in).") : null,
     h("span", { class: "muted" }, "Needs a GPU with Vulkan (Windows, Linux) or Metal (macOS). About 1 to 2 minutes for a song.")].filter(Boolean));
   $("#system").replaceChildren(h("span", { class: "k" }, "Application"), h("span", {}, `DKPRP ${s.version || ""}`),
     h("span", { class: "k" }, "Player"), playerRow,
     h("span", { class: "k" }, "Device"), h("span", {}, "DECK001"),
     h("span", { class: "k" }, "Stems model"), state.settings?.stems_engine === "needle" && m && !m.present
-      ? h("span", { class: "muted" }, "Not needed: Needle (NEEDLE001) is built in") : model,
+      ? h("span", { class: "muted" }, "Not needed: Needle (NEEDLE001) is built in")
+      : m && !m.present && !m.job ? h("span", { class: "row-btns" }, model, h("span", { class: "muted" }, "Until then, stems are made with NEEDLE001 (built in).")) : model,
     h("span", { class: "k" }, "Library and stems"), h("span", {}, s.data_dir || ""));
 }
 function loadModels() { return api("/api/models").then((m) => { state.models = m; renderSystem(); }).catch(() => {}); }

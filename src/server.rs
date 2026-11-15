@@ -125,10 +125,7 @@ fn queue_stems(track_ids: &[i64]) -> anyhow::Result<Vec<i64>> {
 /// `range_ms`: separate only that part of each track (a section), with context; the file stays whole.
 /// `force` separates again even when stems exist (a poor grade; a new run can come out differently).
 fn queue_stems_range(track_ids: &[i64], range_ms: Option<(f64, f64)>, force: bool) -> anyhow::Result<Vec<i64>> {
-    // Needle is built in: only htdemucs (and RoFormer's fallback) needs the downloaded model.
-    if crate::stems::Engine::chosen() != crate::stems::Engine::Needle && !models::stems_ready() {
-        anyhow::bail!("The stems model isn't downloaded yet (Settings → System)");
-    }
+    // No model check: without htdemucs, stems are made with NEEDLE001, which is built in (stems::Engine::chosen).
     if let Some((a, b)) = range_ms { if !(b > a && a >= 0.0) { anyhow::bail!("The range is empty"); } }
     let mut ordered: Vec<i64> = track_ids.to_vec();
     ordered.sort_by_key(|&t| intent_rank(t));
