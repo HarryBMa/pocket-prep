@@ -24,6 +24,7 @@ mod models;
 mod player;
 mod pulse;
 mod mood;
+mod needle;
 mod quality;
 mod roformer;
 mod server;
