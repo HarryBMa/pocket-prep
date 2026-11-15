@@ -4,7 +4,7 @@
 //! lock-free queue and handed back for dropping, so the audio callback never
 //! allocates or frees memory. Mixer parameters are plain atomics.
 //!
-//! Signal path: stems → mixer → tempo and pitch (Signalsmith Stretch, or CLAMP // 001, the
+//! Signal path: stems → mixer → tempo and pitch (Signalsmith Stretch, or CLAMP001, the
 //! DECK001 engine: [`StretchEngine`]) → master gain → limiter → plus the metronome click → device.
 
 mod atomic;

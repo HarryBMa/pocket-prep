@@ -10,7 +10,7 @@
 //! on the track's beat grid with a count-in, a limiter on the output, and the choice of output device.
 //!
 //! Signal path (all in the engine): stems -> mixer -> tempo and pitch -> master -> limiter -> click. Tempo and pitch
-//! run on CLAMP // 001, DECK001's own engine (the deck-stretch crate, vendor/deck-stretch), so the key shift sounds as the deck will play it;
+//! run on CLAMP001, DECK001's own engine (the deck-stretch crate, vendor/deck-stretch), so the key shift sounds as the deck will play it;
 //! the engine falls back to Signalsmith Stretch by itself below 50 % tempo, beyond ±12 semitones and when the vocal
 //! keeps its formants. `engine: "signalsmith"` asks for Signalsmith throughout.
 //!
@@ -68,7 +68,7 @@ pub struct Snapshot {
     pub click: Value,
     pub vocal_formants: bool,
     pub vocal_tonality_limit: bool,
-    /// The time-stretch engine asked for: "deck" (CLAMP // 001, as DECK001 plays) or "signalsmith".
+    /// The time-stretch engine asked for: "deck" (CLAMP001, as DECK001 plays) or "signalsmith".
     pub engine: &'static str,
     /// The deck engine is the one playing now (false while it falls back to Signalsmith).
     pub deck_engine_active: bool,
@@ -112,7 +112,7 @@ struct Core {
     has_beats: bool,
     vocal_formants: bool,
     vocal_tonality_limit: bool,
-    /// Play with CLAMP // 001 (true) or Signalsmith throughout.
+    /// Play with CLAMP001 (true) or Signalsmith throughout.
     deck_engine: bool,
     needs_reload: bool,
     revision: u64,
@@ -310,7 +310,7 @@ pub enum Command {
     Loop(Option<[f64; 2]>),
     Click { on: Option<bool>, count_in: Option<bool>, gain: Option<f32>, sound: Option<String>, channels: Option<String> },
     VocalShift { formants: bool, tonality_limit: bool },
-    /// Time-stretch engine: CLAMP // 001 (true) or Signalsmith.
+    /// Time-stretch engine: CLAMP001 (true) or Signalsmith.
     StretchEngine { deck: bool },
     Stem { name: String, gain: Option<f32>, pan: Option<f32>, mute: Option<bool>, solo: Option<bool>, pitch_lock: Option<bool>, offset_ms: Option<f64> },
 }

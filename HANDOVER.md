@@ -120,7 +120,7 @@ vendor/clubcraft/README-VENDORED.md), Mac CoreML ~29 s, CPU fallback ~41 s (PC) 
 Practice player: the app plays through Watershed's engine (vendor/watershed, see its README-VENDORED.md) in the
 server process: `src/player.rs` (one thread owns the audio stream), `/api/player/*`, `ui/player.js` (an object that looks
 like an `<audio>` element, so WaveSurfer is unchanged) and `ui/practice.js` (the panel). When no output device opens the
-page's own `<audio>` is used. Tempo and pitch run on CLAMP // 001, DECK001's own engine (formerly deck-stretch; `vendor/deck-stretch`,
+page's own `<audio>` is used. Tempo and pitch run on CLAMP001, DECK001's own engine (formerly deck-stretch; `vendor/deck-stretch`,
 a Rust crate around the C engine, from the deck-stretch repository's `rust/deck-stretch`), so the key shift is heard as the deck
 plays it; the engine falls back to Signalsmith below 50 % tempo, beyond ±12 semitones and with the vocal options on
 (`engine` in `/api/player/set`, "deck" or "signalsmith"; README-VENDORED.md change 6). `POCKET_PREP_NULL_AUDIO=1` runs

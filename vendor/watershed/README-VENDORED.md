@@ -26,7 +26,7 @@ Local changes (keep this list complete; offer them upstream):
    SHA-256 logic. `models.toml` unchanged: the BS-RoFormer SW checkpoint (no licence declared, so never bundled), pinned
    to a Hugging Face commit.
 
-6. audio: a second time-stretch engine, CLAMP // 001 (DECK001's own, formerly deck-stretch: crate `vendor/deck-stretch`,
+6. audio: a second time-stretch engine, CLAMP001 (DECK001's own, formerly deck-stretch: crate `vendor/deck-stretch`,
    MIT), chosen with
    `Engine::set_stretch_engine(StretchEngine::Deck)` and read back with `Engine::deck_engine_active()`. `stretch.rs`
    keeps three Signalsmith and three deck-stretch instances (one set per bus, so switching allocates nothing); the audio

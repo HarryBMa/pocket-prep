@@ -20,7 +20,7 @@ const LOOP_CROSSFADE_SECS: f32 = 0.01;
 /// Signalsmith's README and web demo).
 const TONALITY_LIMIT_HZ: f32 = 8000.0;
 
-/// Tempo range of the deck engine (CLAMP // 001, the deck-stretch crate), as a playback speed factor.
+/// Tempo range of the deck engine (CLAMP001, the deck-stretch crate), as a playback speed factor.
 pub const DECK_MIN_TEMPO: f32 = deck_stretch::MIN_RATE;
 pub const DECK_MAX_TEMPO: f32 = deck_stretch::MAX_RATE;
 /// Transposition range of the deck engine, in semitones: what DECK001 offers.
@@ -33,7 +33,7 @@ pub enum StretchEngine {
     /// formant correction and tonality limit for the vocal bus.
     #[default]
     Signalsmith,
-    /// CLAMP // 001 (the deck-stretch crate), DECK001's own engine: what the deck plays,
+    /// CLAMP001 (the deck-stretch crate), DECK001's own engine: what the deck plays,
     /// with a pitch-exact key shift. 50 % to 200 % tempo, ±12 semitones, no formant
     /// correction.
     Deck,
@@ -66,7 +66,7 @@ pub(crate) struct VocalShift {
     pub tonality_limit: bool,
 }
 
-/// Tempo and pitch change on the stereo mix, with Signalsmith Stretch or CLAMP // 001
+/// Tempo and pitch change on the stereo mix, with Signalsmith Stretch or CLAMP001
 /// ([`StretchEngine`]).
 ///
 /// Stretchers with the same configuration, one per [`Bus`]: the pitched bus gets the
