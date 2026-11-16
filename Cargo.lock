@@ -6983,6 +6983,8 @@ dependencies = [
  "lofty 0.22.4",
  "midir",
  "mime_guess",
+ "percent-encoding",
+ "quick-xml 0.40.1",
  "rekordcrate",
  "reqwest 0.12.28",
  "rusqlite",

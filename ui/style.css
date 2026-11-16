@@ -704,3 +704,15 @@ thead th[data-sort] { position: sticky; }
 .midi-wait { color: var(--accent-text); font-weight: 500; }
 .midi-act { text-align: right; white-space: nowrap; }
 .small-print { font-size: 12px; max-width: 70ch; }
+
+/* Search: saving a search as a smart playlist (library::Filter) */
+.search .search-save { border: 0; background: transparent; color: var(--ink-3); padding: 2px; display: flex; cursor: pointer; border-radius: 3px; }
+.search .search-save:hover, .search .search-save:focus-visible { color: var(--ink); }
+
+/* Import from rekordbox / Serato */
+.rule-form .pick { display: flex; gap: 6px; align-items: center; } .rule-form .pick input { flex: 1; min-width: 0; }
+.rule-form .chk-row { display: flex; gap: 16px; }
+.import-plan { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: 12.5px; color: var(--ink-2); max-height: 40vh; overflow: auto; }
+.import-plan p { margin: 0; } .import-plan b { color: var(--ink); }
+.import-plan .warn { color: var(--ink); border-left: 3px solid var(--alert, #ff5454); padding-left: 8px; }
+.import-plan details ul { margin: 4px 0 0; padding-left: 18px; } .import-plan summary { cursor: pointer; color: var(--ink); }

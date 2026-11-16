@@ -391,7 +391,7 @@ pub fn export(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool,
 }
 
 /// The export itself, without the target-drive check (tests write to a temp folder).
-fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool,
+pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool,
              progress: &dyn Fn(f64, &str), cancel: &dyn Fn() -> bool) -> Result<Value> {
     let root = PathBuf::from(root);
     // Before anything is written: never overwrite a rekordbox library someone else made.
@@ -624,6 +624,35 @@ fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool,
     Ok(summary)
 }
 
+/// The cues on an exported card per track title: (hot cues, memory cues) as (hot cue number, ms, loop end ms),
+/// read with rekordcrate (import.rs's library test checks imported cues reach the stick).
+#[cfg(test)]
+pub(crate) fn read_back_cues(card: &Path) -> Result<HashMap<String, (Vec<(u32, u32, Option<u32>)>, Vec<(u32, u32, Option<u32>)>)>> {
+    use binrw::BinRead;
+    use fallible_iterator::FallibleIterator;
+    use rekordcrate::anlz::{Content, CueListType, ANLZ};
+    use rekordcrate::pdb::io::Database as Reader;
+    use rekordcrate::pdb::{DatabaseType, Track};
+    let pdb = std::fs::read(card.join("PIONEER/rekordbox/export.pdb"))?;
+    let mut r = Reader::open_non_persistent(std::io::Cursor::new(pdb.as_slice()), DatabaseType::Plain).map_err(|e| anyhow!("{e:?}"))?;
+    let tracks: Vec<(u32, String)> = r.iter_rows::<Track>().map_err(|e| anyhow!("{e:?}"))?
+        .map(|t| Ok((t.id.0, t.offsets.inner.title.clone().into_string().unwrap_or_default()))).collect().map_err(|e| anyhow!("{e:?}"))?;
+    let mut out = HashMap::new();
+    for (id, title) in tracks {
+        let bytes = std::fs::read(card.join(anlz_rel(id)).join("ANLZ0000.DAT"))?;
+        let anlz = ANLZ::read(&mut std::io::Cursor::new(&bytes)).map_err(|e| anyhow!("{e:?}"))?;
+        let (mut hot, mut mem) = (vec![], vec![]);
+        for s in &anlz.sections {
+            if let Content::CueList(c) = &s.content {
+                let list = c.cues.iter().map(|q| (q.hot_cue, q.time, Some(q.loop_time).filter(|t| *t != u32::MAX))).collect::<Vec<_>>();
+                match c.list_type { CueListType::HotCues => hot = list, CueListType::MemoryCues => mem = list }
+            }
+        }
+        out.insert(title, (hot, mem));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,6 +877,11 @@ mod export_tests {
         assert_eq!(e["frames"].as_u64(), Some(y.len() as u64));
         let flac = claxon::FlacReader::open(card.join(e["file"].as_str().unwrap().trim_start_matches('/'))).unwrap();
         assert_eq!((flac.streaminfo().channels, flac.streaminfo().samples), (8, Some(y.len() as u64)));
+
+        // Library search filters and smart playlists (1.7) and importing from rekordbox and Serato (1.8) use the
+        // same database, so they run here too.
+        library::filter_test(&tmp);
+        crate::import::library_test(&tmp);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

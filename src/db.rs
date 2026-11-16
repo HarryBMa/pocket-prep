@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS cues (
   end_ms INTEGER,                     -- set for loops
   label TEXT,
   auto INTEGER DEFAULT 0              -- placed by analysis, not by the user
+  -- source TEXT (added below): the program an imported cue came from
 );
 CREATE TABLE IF NOT EXISTS playlists (
   id INTEGER PRIMARY KEY,
@@ -113,6 +114,11 @@ pub fn conn() -> MutexGuard<'static, Connection> {
             if !has {
                 c.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {col} {decl}")).unwrap();
             }
+        }
+        // cues.source: the program an imported cue came from ("rekordbox", "serato"; import.rs); NULL = made in DKPRP.
+        let has_source: bool = c.prepare("SELECT 1 FROM pragma_table_info('cues') WHERE name='source'").unwrap().exists([]).unwrap();
+        if !has_source {
+            c.execute_batch("ALTER TABLE cues ADD COLUMN source TEXT").unwrap();
         }
         // Smart playlists: a rule (JSON, see library::smart_track_ids) fills the playlist from the library.
         let has_rule: bool = c.prepare("SELECT 1 FROM pragma_table_info('playlists') WHERE name='rule'").unwrap().exists([]).unwrap();
@@ -214,7 +220,8 @@ pub const INTENTS: &[&str] = &["mix", "vocal", "remix", "section", "backup"];
 /// The deck's key shift range, semitones either way (deck-stretch DS_MAX_SHIFT).
 pub const MAX_KEY_SHIFT: i64 = 12;
 
-pub fn update_track(id: i64, fields: &Row) -> Result<()> {
+/// The editable fields of an edit, checked (key shift in range, a known intent); unknown fields are dropped.
+fn checked_fields(fields: &Row) -> Result<Vec<(String, Value)>> {
     let mut fields = fields.clone();
     if let Some(v) = fields.get("key_shift") {
         // A whole number of semitones within the deck's range, or the edit is refused.
@@ -227,26 +234,79 @@ pub fn update_track(id: i64, fields: &Row) -> Result<()> {
             return Err(anyhow::anyhow!("Intent is one of {}", INTENTS.join(", ")));
         }
     }
-    let fields: Vec<(&String, &Value)> = fields.iter().filter(|(k, _)| TRACK_EDITABLE.contains(&k.as_str())).collect();
+    if let Some(v) = fields.get("rating") {
+        if !v.is_null() && !v.as_i64().is_some_and(|n| (0..=5).contains(&n)) {
+            return Err(anyhow::anyhow!("Rating is 0 to 5 stars"));
+        }
+    }
+    Ok(fields.into_iter().filter(|(k, _)| TRACK_EDITABLE.contains(&k.as_str())).collect())
+}
+
+/// Writes checked fields to one track; returns the old values.
+fn write_fields(c: &Connection, id: i64, fields: &[(String, Value)]) -> Result<Map<String, Value>> {
+    let before = query_on(c, "SELECT * FROM tracks WHERE id=?", &[json!(id)])?.pop().unwrap_or_default();
+    // Column names come from TRACK_EDITABLE only, so formatting them in is safe.
+    let sets = fields.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", ");
+    let mut args: Vec<Value> = fields.iter().map(|(_, v)| v.clone()).collect();
+    args.push(json!(id));
+    c.execute(&format!("UPDATE tracks SET {sets} WHERE id=?"), params_from_iter(args.iter().map(json_to_sql)))?;
+    Ok(fields.iter().map(|(k, _)| (k.clone(), before.get(k).cloned().unwrap_or(Value::Null))).collect())
+}
+
+pub fn update_track(id: i64, fields: &Row) -> Result<()> {
+    let fields = checked_fields(fields)?;
     if fields.is_empty() {
         return Ok(());
     }
     tx(|c| {
-        let before = query_on(c, "SELECT * FROM tracks WHERE id=?", &[json!(id)])?.pop().unwrap_or_default();
-        // Column names come from TRACK_EDITABLE only, so formatting them in is safe.
-        let sets = fields.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", ");
-        let mut args: Vec<Value> = fields.iter().map(|(_, v)| (*v).clone()).collect();
-        args.push(json!(id));
-        c.execute(&format!("UPDATE tracks SET {sets} WHERE id=?"), params_from_iter(args.iter().map(json_to_sql)))?;
+        let old = write_fields(c, id, &fields)?;
         let mut detail = Map::new();
         detail.insert("id".into(), json!(id));
-        let mut old = Map::new();
         for (k, v) in &fields {
-            detail.insert((*k).clone(), (*v).clone());
-            old.insert((*k).clone(), before.get(*k).cloned().unwrap_or(Value::Null));
+            detail.insert(k.clone(), v.clone());
         }
         log(c, "edit_track", Value::Object(detail), Some(json!({"kind": "track_fields", "id": id, "fields": old})))
     })?;
+    Ok(())
+}
+
+/// Edits several tracks at once (each with its own fields, e.g. after analysis::apply_user_edits) as one
+/// change with one undo. Returns the history id, or None when nothing was editable.
+pub fn update_tracks(items: &[(i64, Row)]) -> Result<Option<i64>> {
+    let mut checked = vec![];
+    for (id, f) in items {
+        let f = checked_fields(f)?;
+        if !f.is_empty() {
+            checked.push((*id, f));
+        }
+    }
+    if checked.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<String> = {
+        let mut n: Vec<String> = checked.iter().flat_map(|(_, f)| f.iter().map(|(k, _)| k.clone())).collect();
+        n.sort();
+        n.dedup();
+        n
+    };
+    tx(|c| {
+        let mut undo = vec![];
+        for (id, f) in &checked {
+            undo.push(json!({"id": id, "fields": write_fields(c, *id, f)?}));
+        }
+        log(c, "edit_tracks", json!({"count": checked.len(), "fields": names}), Some(json!({"kind": "tracks_fields", "items": undo})))
+    }).map(Some)
+}
+
+fn restore_fields(c: &Connection, id: &Value, fields: &Value) -> Result<()> {
+    let f = fields.as_object().cloned().unwrap_or_default();
+    let f: Vec<_> = f.iter().filter(|(k, _)| TRACK_EDITABLE.contains(&k.as_str())).collect();
+    if !f.is_empty() {
+        let sets = f.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", ");
+        let mut args: Vec<Sql> = f.iter().map(|(_, v)| json_to_sql(v)).collect();
+        args.push(json_to_sql(id));
+        c.execute(&format!("UPDATE tracks SET {sets} WHERE id=?"), params_from_iter(args))?;
+    }
     Ok(())
 }
 
@@ -256,16 +316,13 @@ pub fn undo(history_id: i64) -> Result<bool> {
     let Some(u) = row["undo"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { return Ok(false) };
     tx(|c| {
         match u["kind"].as_str().unwrap_or("") {
-            "track_fields" => {
-                let f = u["fields"].as_object().cloned().unwrap_or_default();
-                let f: Vec<_> = f.iter().filter(|(k, _)| TRACK_EDITABLE.contains(&k.as_str())).collect();
-                if !f.is_empty() {
-                    let sets = f.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", ");
-                    let mut args: Vec<Sql> = f.iter().map(|(_, v)| json_to_sql(v)).collect();
-                    args.push(json_to_sql(&u["id"]));
-                    c.execute(&format!("UPDATE tracks SET {sets} WHERE id=?"), params_from_iter(args))?;
+            "track_fields" => restore_fields(c, &u["id"], &u["fields"])?,
+            "tracks_fields" => {
+                for it in u["items"].as_array().cloned().unwrap_or_default() {
+                    restore_fields(c, &it["id"], &it["fields"])?;
                 }
             }
+            "import_restore" => crate::import::undo_on(c, &u)?,
             "undelete" => {
                 let ids = u["ids"].as_array().cloned().unwrap_or_default();
                 c.execute(&format!("UPDATE tracks SET deleted=0 WHERE id IN ({})", marks(ids.len())),
@@ -282,9 +339,9 @@ pub fn undo(history_id: i64) -> Result<bool> {
                 let tid = u["track_id"].as_i64().unwrap_or(0);
                 c.execute("DELETE FROM cues WHERE track_id=?", [tid])?;
                 for q in u["cues"].as_array().cloned().unwrap_or_default() {
-                    c.execute("INSERT INTO cues(track_id, slot, start_ms, end_ms, label, auto) VALUES (?,?,?,?,?,?)",
+                    c.execute("INSERT INTO cues(track_id, slot, start_ms, end_ms, label, auto, source) VALUES (?,?,?,?,?,?,?)",
                               params![tid, q["slot"].as_i64(), q["start_ms"].as_i64(), q["end_ms"].as_i64(),
-                                      q["label"].as_str(), q["auto"].as_i64().unwrap_or(0)])?;
+                                      q["label"].as_str(), q["auto"].as_i64().unwrap_or(0), q["source"].as_str()])?;
                 }
             }
             _ => {}

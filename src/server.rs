@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, convert, deck_link, firmware, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, convert, deck_link, firmware, import, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -182,13 +182,11 @@ async fn list_tracks(Query(tq): Query<TrackQuery>) -> R {
             }
             t.insert("file_missing".into(), json!(!path.exists()));
         }
-        let words: Vec<String> = tq.q.to_lowercase().split_whitespace().map(str::to_string).collect();
-        if !words.is_empty() {
-            tracks.retain(|t| {
-                let text = ["title", "artist", "album", "genre", "camelot", "musical_key", "comment"].iter()
-                    .map(|k| t[*k].as_str().unwrap_or("")).collect::<Vec<_>>().join(" ").to_lowercase();
-                words.iter().all(|w| text.contains(w))
-            });
+        // Words and field:value filters (library::Filter: bpm:120-128 key:8A~ has:cues ...).
+        let f = library::Filter::parse(&tq.q);
+        if !f.is_empty() {
+            let ids = library::matching_ids(&[&f])?;
+            tracks.retain(|t| t["id"].as_i64().is_some_and(|i| ids.contains(&i)));
         }
         Ok(json!(tracks))
     }).await
@@ -292,6 +290,65 @@ async fn patch_track(P(tid): P<i64>, Json(fields): Json<Row>) -> R {
         }
         let last = db::one("SELECT id FROM history ORDER BY id DESC LIMIT 1", &[])?.map(|r| r["id"].clone());
         Ok(json!({"track": track_or_404(tid)?, "undo": last}))
+    }).await
+}
+
+/// Edit several tracks at once: `{ids, fields}`; one change, one undo.
+async fn patch_tracks(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let fields = b["fields"].as_object().cloned().ok_or_else(|| anyhow::anyhow!("fields is required"))?;
+        let mut items = vec![];
+        for id in ids(&b, "ids") {
+            track_or_404(id)?;
+            let mut f = fields.clone();
+            analysis::apply_user_edits(id, &mut f)?;
+            items.push((id, f));
+        }
+        let undo = db::update_tracks(&items)?;
+        if fields.contains_key("mood") || fields.contains_key("mood_manual") {
+            db::tx(mood::refresh)?;
+        }
+        Ok(json!({"updated": items.len(), "undo": undo}))
+    }).await
+}
+
+// ── Import from rekordbox / Serato (import.rs) ───────────────────────────────
+
+fn import_args(b: &Value) -> anyhow::Result<(String, PathBuf, import::Options)> {
+    let kind = b["kind"].as_str().unwrap_or("").to_string();
+    let path = b["path"].as_str().map(str::trim).filter(|p| !p.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Choose the rekordbox XML file or the _Serato_ folder"))?;
+    Ok((kind, PathBuf::from(path), import::Options::from_json(b)))
+}
+
+async fn import_libraries() -> R {
+    blocking(|| Ok(import::find_libraries())).await
+}
+
+/// What an import would do (nothing is written).
+async fn import_preview(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let (kind, path, o) = import_args(&b)?;
+        let lib = import::read(&kind, &path, &|_, _| {})?;
+        Ok(import::plan(&lib, &o)?)
+    }).await
+}
+
+/// Runs the import as a job; its result is the summary with `undo`.
+async fn import_apply(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let (kind, path, o) = import_args(&b)?;
+        let title = format!("Import from {}", if kind == "serato" { "Serato" } else { "rekordbox" });
+        let job = jobs::submit("import_library", &title, "io", None, move |h| {
+            let lib = import::read(&kind, &path, &|f, m| h.progress(f, m))?;
+            let r = import::apply(&lib, &o, &|f, m| h.progress(f, m))?;
+            let added: Vec<i64> = r["added_ids"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+            if !added.is_empty() && config::load_settings()["auto_analyse"].as_bool().unwrap_or(true) {
+                queue_analysis(&added);
+            }
+            Ok(Some(r))
+        });
+        Ok(json!({"job": job}))
     }).await
 }
 
@@ -670,6 +727,7 @@ async fn pick(Json(b): Json<Value>) -> R {
         let paths: Vec<String> = match kind.as_str() {
             "folder" => d.blocking_pick_folder().into_iter().collect(),
             "bundle" => d.add_filter("Signed update", &["ddjota"]).blocking_pick_file().into_iter().collect(),
+            "xml" => d.add_filter("rekordbox collection", &["xml"]).blocking_pick_file().into_iter().collect(),
             _ => d.add_filter("Audio", config::AUDIO_EXTENSIONS).blocking_pick_files().unwrap_or_default(),
         }.into_iter().filter_map(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()).collect();
         Ok(json!({"paths": paths}))
@@ -731,7 +789,7 @@ pub fn router() -> Router {
         .route("/api/jobs", get(get_jobs))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/clear", post(clear_jobs))
-        .route("/api/tracks", get(list_tracks))
+        .route("/api/tracks", get(list_tracks).patch(patch_tracks))
         .route("/api/moods", get(|| async { Json(mood::list()) }))
         .route("/api/tracks/{tid}", get(get_track).patch(patch_track))
         .route("/api/tracks/{tid}/waveform", get(get_waveform))
@@ -742,6 +800,9 @@ pub fn router() -> Router {
         .route("/api/tracks/{tid}/cues", put(put_cues))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
+        .route("/api/import/libraries", get(import_libraries))
+        .route("/api/import/preview", post(import_preview))
+        .route("/api/import/apply", post(import_apply))
         .route("/api/tracks/remove", post(remove_tracks))
         .route("/api/analyse", post(analyse_tracks))
         .route("/api/convert", post(convert_tracks))

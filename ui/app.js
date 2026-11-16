@@ -232,10 +232,11 @@ function ruleText(r) {
   if (r.stems) parts.push("with stems");
   if (r.genre) parts.push(`genre ${r.genre}`);
   if (r.text) parts.push(`“${r.text}”`);
+  if (r.query) parts.push(r.query);
   return parts.join(" · ") || "everything";
 }
-async function editRule(p) {
-  const r = p?.rule || {};
+async function editRule(p, seed = null) {
+  const r = p?.rule || seed || {};
   const inFolder = !p && state.playlists.find((x) => x.id === state.openFolderTarget);
   const field = (label, el) => h("label", { class: "rf" }, h("span", {}, label), el);
   const num = (k, ph) => h("input", { type: "number", step: "any", value: r[k] ?? "", placeholder: ph, "aria-label": k });
@@ -249,6 +250,8 @@ async function editRule(p) {
   const moods = multi(MOODS.map((m) => [m.id, m.label]), r.moods || [], "Moods");
   const intents = multi(INTENTS.map((i) => [i[0], i[1]]), r.intents || [], "Intents");
   const stems = h("input", { type: "checkbox", checked: r.stems ? true : null });
+  const query = h("input", { value: r.query || "", placeholder: "As in the search box: rating:4+ added:30d has:cues source:serato",
+                             title: SEARCH_HELP });
   const form = h("div", { class: "rule-form" },
     p ? null : field("Name", name),
     field("Words", text), field("Genre", genre),
@@ -256,14 +259,16 @@ async function editRule(p) {
     field("Energy", h("div", { class: "pair" }, emin, h("span", { class: "muted" }, "to"), emax)),
     field("Keys", keys),
     field("Moods", moods), field("Intent", intents),
-    field("Stems", h("label", { class: "chk" }, stems, " only tracks with stems")));
+    field("Stems", h("label", { class: "chk" }, stems, " only tracks with stems")),
+    field("Filters", query));
   const box = $("#modal .modal-box"), back = document.activeElement;
   const close = () => { $("#modal").hidden = true; back?.focus?.(); };
   const rule = () => {
     const n = (el) => (el.value === "" ? undefined : +el.value);
     const sel = (el) => [...el.selectedOptions].map((o) => o.value);
     const out = { text: text.value.trim() || undefined, genre: genre.value.trim() || undefined, bpm_min: n(bmin), bpm_max: n(bmax), energy_min: n(emin), energy_max: n(emax),
-                  keys: keys.value.toUpperCase().split(/[\s,]+/).filter(Boolean), moods: sel(moods), intents: sel(intents), stems: stems.checked || undefined };
+                  keys: keys.value.toUpperCase().split(/[\s,]+/).filter(Boolean), moods: sel(moods), intents: sel(intents), stems: stems.checked || undefined,
+                  query: query.value.trim() || undefined };
     for (const k of Object.keys(out)) if (out[k] === undefined || (Array.isArray(out[k]) && !out[k].length)) delete out[k];
     return out;
   };
@@ -286,6 +291,17 @@ async function editRule(p) {
   $("#modal").hidden = false;
   (p ? text : name).focus();
 }
+// The search box filters as well as searches (library::Filter on the server); the same text can be a smart
+// playlist's rule.
+const SEARCH_HELP = "Words search title, artist, album, genre, comment and key; -word leaves it out; \"two words\" stay together.\n" +
+  "bpm:120-128  bpm:126  bpm:>140   key:8A  key:8A~ (and the keys that mix with it)  key:Am\n" +
+  "energy:6+  rating:4+  year:1990-1999  genre:house  artist:…  title:…  added:7d / 2w / 3m\n" +
+  "has:cues · hotcues · memory · loops · imported · stems · artwork · analysed · grid · mixpoints · vocals · rated · missing   (no:… for the opposite)\n" +
+  "source:serato / source:rekordbox (cues imported from)  mood:…  intent:…";
+$("#search").title = SEARCH_HELP;
+const syncSaveSearch = () => { $("#saveSearch").hidden = !$("#search").value.trim(); };
+$("#search").addEventListener("input", syncSaveSearch);
+$("#saveSearch").addEventListener("click", () => editRule(null, { query: $("#search").value.trim() }).catch(fail));
 $("#allTracks").addEventListener("click", () => selectPlaylist(0));
 
 function selectPlaylist(id) { state.playlist = id; state.selected.clear(); state.anchor = null; setPlaylistsOpen(false); loadPlaylists(); loadTracks(); }
@@ -620,8 +636,8 @@ async function bulkEdit(ids, key, label) {
   const value = num ? (raw.trim() === "" ? null : +raw) : raw.trim();
   if (num && value != null && !Number.isFinite(value)) return toast("That isn't a number", null, true);
   try {
-    for (const id of ids) await api(`/api/tracks/${id}`, { method: "PATCH", body: { [key]: value } });
-    toast(`${label} set on ${plural(ids.length, "track")}`);
+    const r = await api("/api/tracks", { method: "PATCH", body: { ids, fields: { [key]: value } } });
+    toast(`${label} set on ${plural(ids.length, "track")}`, r.undo);
     await loadTracks();
     if (state.current && ids.includes(state.current.id)) openTrack(state.current.id);
   } catch (e) { fail(e); }
@@ -1005,7 +1021,100 @@ window.dkprpDrop = (kind, paths) => {
 // One way in: the + in the top bar asks "a folder or files?" right under itself.
 $("#importBtn").addEventListener("click", (e) => openMenu(e.currentTarget, [
   { icon: "folder", label: "A folder…", run: () => importKind("folder").catch(fail) },
-  { icon: "file-plus", label: "Files…", run: () => importKind("files").catch(fail) }]));
+  { icon: "file-plus", label: "Files…", run: () => importKind("files").catch(fail) },
+  { icon: "download", label: "From rekordbox…", hint: "XML", title: "Cues, loops and playlists from a rekordbox collection XML (rekordbox: File > Export Collection in xml format)",
+    run: () => importLibrary("rekordbox").catch(fail) },
+  { icon: "download", label: "From Serato…", title: "Cues, loops and crates from a _Serato_ folder", run: () => importLibrary("serato").catch(fail) }]));
+
+// ── Import from rekordbox / Serato (import.rs) ───────────────────────────────
+// Choose the library, see what would happen (nothing is written), then import as one change with Undo.
+async function importLibrary(kind) {
+  const label = kind === "serato" ? "Serato" : "rekordbox";
+  const found = kind === "serato" ? (await api("/api/import/libraries").catch(() => ({ serato: [] }))).serato : [];
+  const box = $("#modal .modal-box"), back = document.activeElement;
+  const close = () => { $("#modal").hidden = true; back?.focus?.(); };
+  const field = (lbl, el) => h("label", { class: "rf" }, h("span", {}, lbl), el);
+  const path = h("input", { value: found[0] || "", placeholder: kind === "serato" ? "The _Serato_ folder (in Music, or at the root of a drive)" : "The collection .xml rekordbox exported",
+                            "aria-label": kind === "serato" ? "_Serato_ folder" : "rekordbox XML file" });
+  const pick = (input, what) => h("button", { class: "ghost small", type: "button", onclick: async () => {
+    const r = await api("/api/pick", { body: { kind: what } }).catch(() => ({ unavailable: true }));
+    if (r.paths?.length) { input.value = r.paths[0]; stale(); }
+  } }, "Choose…");
+  const search = h("input", { placeholder: "Optional: where the music is now, if it moved", "aria-label": "Search folder" });
+  const opt = (v, l, on) => h("option", { value: v, selected: on ? true : null }, l);
+  const add = h("select", { "aria-label": "Tracks DKPRP doesn't have" },
+    opt("playlists", kind === "serato" ? "Add the ones in crates" : "Add the ones in playlists", true), opt("all", "Add all of them"), opt("none", "Don't add tracks"));
+  const cueMode = h("select", { "aria-label": "Cue slots already used in DKPRP" },
+    opt("merge", "Keep my cues; fill empty slots", true), opt("replace", "Replace my cues with the imported ones"));
+  const cuesOn = h("input", { type: "checkbox", checked: true }), plOn = h("input", { type: "checkbox", checked: true });
+  const out = h("div", { class: "import-plan", "aria-live": "polite" });
+  const go = h("button", { class: "primary", disabled: true }, "Import");
+  const body = () => ({ kind, path: path.value.trim(), search: search.value.trim() ? [search.value.trim()] : [], add: add.value,
+                        cue_mode: cueMode.value, cues: cuesOn.checked, playlists: plOn.checked });
+  function stale() { go.disabled = true; out.replaceChildren(); }
+  [path, search].forEach((el) => el.addEventListener("input", stale));
+  [add, cueMode, cuesOn, plOn].forEach((el) => el.addEventListener("change", stale));
+  const n = (x) => Number(x || 0).toLocaleString();
+  const details = (summary, items) => items.length ? h("details", {}, h("summary", {}, summary), h("ul", {}, items.map((i) => h("li", {}, i)))) : null;
+  const preview = async () => {
+    out.replaceChildren(h("p", { class: "muted" }, `Reading the ${label} library…`));
+    try {
+      const p = await api("/api/import/preview", { body: body() });
+      const c = p.cues;
+      out.replaceChildren(
+        h("p", {}, h("b", {}, `${n(p.tracks)} tracks in ${label}: `),
+          `${n(p.in_library)} already in DKPRP, ${n(p.to_add)} to add` + (p.not_added ? `, ${n(p.not_added)} not added` : "") +
+          (p.missing ? `, ${n(p.missing)} not found` : "") + "."),
+        h("p", {}, h("b", {}, "Cues and loops: "), !body().cues ? "not imported." :
+          `${n(c.added)} new` + (c.same ? `, ${n(c.same)} already there` : "") + (c.replaced_auto ? `, ${n(c.replaced_auto)} replace automatic cues` : "") +
+          (c.removed ? `, ${n(c.removed)} of yours removed` : "") + (c.past_end ? `, ${n(c.past_end)} past the end of the track skipped` : "") + "."),
+        c.conflicts ? h("p", { class: "warn" }, `${n(c.conflicts)} hot cue${c.conflicts === 1 ? "" : "s"} not imported: you already use that slot in DKPRP. Your cue stays.`) : null,
+        h("p", {}, h("b", {}, "Playlists: "), p.playlists ? `${n(p.playlists)} into the folder “${p.into_folder}”` + (p.folders ? ` (${n(p.folders)} folders)` : "") + "." : "none."),
+        details(`Not found (${n(p.missing)})`, (p.missing_list || []).map((m) => `${m.title} — ${m.path}`)),
+        details(`Slots already used (${n(c.conflicts)})`, (c.conflict_list || []).map((x) => `${x.title}: hot cue ${String.fromCharCode(64 + x.slot)} is ${fmtMs(x.ours_ms)} in DKPRP, ${fmtMs(x.theirs_ms)} in ${label}`)),
+        details(`Notes (${p.notes.length})`, p.notes));
+      go.disabled = !(p.in_library || p.to_add);
+    } catch (e) { out.replaceChildren(h("p", { class: "warn" }, e.message)); }
+  };
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    try {
+      const { job } = await api("/api/import/apply", { body: body() });
+      out.replaceChildren(h("p", { class: "muted" }, "Importing…"));
+      pollJobs();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 700));
+        const j = (await api("/api/jobs")).find((x) => x.id === job);
+        if (!j || j.status === "running" || j.status === "queued") { if (j) out.replaceChildren(h("p", { class: "muted" }, j.message || "Importing…")); continue; }
+        if (j.status !== "done") throw new Error(j.message || "The import didn't finish");
+        const r = j.result;
+        close();
+        toast(`Imported from ${label}: ${n(r.cues.added)} cues, ${n(r.to_add)} tracks added, ${n(r.playlists)} playlists`, r.undo);
+        loadPlaylists(); loadTracks();
+        return;
+      }
+    } catch (e) { out.replaceChildren(h("p", { class: "warn" }, e.message)); go.disabled = false; }
+  });
+  const form = h("div", { class: "rule-form" },
+    field(kind === "serato" ? "Folder" : "File", h("div", { class: "pick" }, path, pick(path, kind === "serato" ? "folder" : "xml"))),
+    found.length > 1 ? field("Found", h("select", { "aria-label": "Serato libraries found", onchange: (e) => { path.value = e.target.value; stale(); } },
+      found.map((f) => opt(f, f)))) : null,
+    field("Music", h("div", { class: "pick" }, search, pick(search, "folder"))),
+    field("Import", h("div", { class: "chk-row" }, h("label", { class: "chk" }, cuesOn, " cues and loops"),
+      h("label", { class: "chk" }, plOn, kind === "serato" ? " crates" : " playlists"))),
+    field("New tracks", add), field("Cue slots", cueMode));
+  box.replaceChildren(h("h3", {}, `Import from ${label}`),
+    h("p", { class: "muted" }, kind === "serato"
+      ? "Serato keeps cues in the music files and crates in the _Serato_ folder. Nothing changes until you press Import, and Import can be undone."
+      : "In rekordbox: File > Export Collection in xml format. Nothing changes until you press Import, and Import can be undone."),
+    form, out,
+    h("div", { class: "buttons" }, h("button", { class: "ghost", onclick: close }, "Cancel"),
+      h("button", { class: "ghost", onclick: preview }, "Preview"), go));
+  form.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  $("#modal").hidden = false;
+  path.focus();
+  if (path.value) preview();
+}
 $("#emptyImport").addEventListener("click", () => importKind("folder").catch(fail));
 // In a browser (--browser) dropped files don't reveal their paths, so point to the + button. The desktop window
 // takes drops itself (dkprpDrop above).

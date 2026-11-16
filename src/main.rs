@@ -17,6 +17,7 @@ mod deck_link;
 mod embed;
 mod export;
 mod firmware;
+mod import;
 mod jobs;
 mod library;
 mod meter;
