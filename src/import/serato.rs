@@ -280,6 +280,19 @@ fn locate(serato: &Path, rel: &str) -> String {
     hit.to_string_lossy().to_string()
 }
 
+/// A database (or crate-only) track with the cues from its file, when the file is there.
+fn with_cues(serato: &Path, t: &DbTrack, notes: &mut Vec<String>) -> Track {
+    let path = locate(serato, &t.path);
+    let mut track = Track { path: path.clone(), title: t.title.clone(), artist: t.artist.clone(), size: t.size, ..Default::default() };
+    if Path::new(&path).exists() {
+        match read_file_markers(Path::new(&path)) {
+            Ok(m) => track.cues = to_cues(&m),
+            Err(e) => notes.push(format!("{}: Serato cues unreadable ({e})", t.path)),
+        }
+    }
+    track
+}
+
 /// Reads a `_Serato_` folder: the tracks, their cues (from each file that is there), and the crates.
 pub fn read(serato: &Path, progress: &dyn Fn(f64, &str)) -> Result<Library> {
     let db_path = serato.join("database V2");
@@ -291,14 +304,7 @@ pub fn read(serato: &Path, progress: &dyn Fn(f64, &str)) -> Result<Library> {
         if i % 25 == 0 {
             progress(0.8 * i as f64 / db.len().max(1) as f64, &format!("Reading Serato cues {}/{}", i, db.len()));
         }
-        let path = locate(serato, &t.path);
-        let mut track = Track { path: path.clone(), title: t.title.clone(), artist: t.artist.clone(), size: t.size, ..Default::default() };
-        if Path::new(&path).exists() {
-            match read_file_markers(Path::new(&path)) {
-                Ok(m) => track.cues = to_cues(&m),
-                Err(e) => lib.notes.push(format!("{}: Serato cues unreadable ({e})", t.path)),
-            }
-        }
+        let track = with_cues(serato, t, &mut lib.notes);
         index.insert(t.path.to_lowercase().replace('\\', "/"), lib.tracks.len());
         lib.tracks.push(track);
     }
@@ -319,7 +325,7 @@ pub fn read(serato: &Path, progress: &dyn Fn(f64, &str)) -> Result<Library> {
                 let key = p.to_lowercase().replace('\\', "/");
                 let i = *index.entry(key).or_insert_with(|| {
                     // In a crate but not in the database (Serato keeps them in step, but not always): still a track.
-                    lib.tracks.push(Track { path: locate(serato, &p), ..Default::default() });
+                    lib.tracks.push(with_cues(serato, &DbTrack { path: p.clone(), ..Default::default() }, &mut lib.notes));
                     lib.tracks.len() - 1
                 });
                 ids.push(i);

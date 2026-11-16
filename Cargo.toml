@@ -23,6 +23,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 base64 = "0.22"
 quick-xml = "0.40"          # rekordbox collection XML (import.rs); already in the tree through rekordcrate
 percent-encoding = "2"      # file:// locations in rekordbox XML
+icu_normalizer = "2"        # macOS writes decomposed accents in paths (import matching); already in the tree through url
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 sysinfo = "0.33"
 dirs = "6"

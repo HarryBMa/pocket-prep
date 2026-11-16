@@ -21,6 +21,8 @@
 
 pub mod rekordbox;
 pub mod serato;
+#[cfg(test)]
+pub mod synthetic_test;
 
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
@@ -136,12 +138,17 @@ pub fn find_libraries() -> Value {
 
 // ── Matching tracks ──────────────────────────────────────────────────────────
 
+/// Lower case, composed accents: a Mac writes "ä" as "a" + combining dots in paths, Windows as one character.
+fn fold(s: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(s).to_lowercase()
+}
+
 fn path_key(p: &str) -> String {
-    p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/").to_lowercase()
+    fold(&p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/"))
 }
 
 fn file_name(p: &str) -> String {
-    p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase()
+    fold(p.rsplit(['/', '\\']).next().unwrap_or(p))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -408,7 +415,19 @@ pub fn apply(lib: &Library, o: &Options, progress: &dyn Fn(f64, &str)) -> Result
     let r = { let c = db::conn(); resolve(&c, lib, o)? };
     let paths: Vec<String> = r.to_add.iter().filter_map(|i| match &r.found[*i] { Found::File(p) => Some(p.clone()), _ => None }).collect();
     progress(0.85, &format!("Adding {} tracks", paths.len()));
-    let added_ids = if paths.is_empty() { vec![] } else { library::import_paths(&paths)? };
+    // A track the DJ removed earlier (or an undone import hid) comes back rather than being added anew:
+    // undo has to hide those again too.
+    let ids_where = |deleted: i64| -> Result<HashSet<i64>> {
+        Ok(db::query("SELECT id FROM tracks WHERE deleted=?", &[json!(deleted)])?.iter().filter_map(|r| r["id"].as_i64()).collect())
+    };
+    let hidden = ids_where(1)?;
+    let mut added_ids = if paths.is_empty() { vec![] } else { library::import_paths(&paths)? };
+    if !paths.is_empty() && !hidden.is_empty() {
+        let shown = ids_where(0)?;
+        let mut back: Vec<i64> = hidden.intersection(&shown).copied().collect();
+        back.sort();
+        added_ids.extend(back);
+    }
     progress(0.95, "Writing cues and playlists");
     // 2. Everything else as one change.
     let source = lib.source;
