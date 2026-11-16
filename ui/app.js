@@ -1061,7 +1061,7 @@ async function importLibrary(kind) {
     try {
       const p = await api("/api/import/preview", { body: body() });
       const c = p.cues;
-      out.replaceChildren(
+      out.replaceChildren(...[
         h("p", {}, h("b", {}, `${n(p.tracks)} tracks in ${label}: `),
           `${n(p.in_library)} already in DKPRP, ${n(p.to_add)} to add` + (p.not_added ? `, ${n(p.not_added)} not added` : "") +
           (p.missing ? `, ${n(p.missing)} not found` : "") + "."),
@@ -1069,10 +1069,10 @@ async function importLibrary(kind) {
           `${n(c.added)} new` + (c.same ? `, ${n(c.same)} already there` : "") + (c.replaced_auto ? `, ${n(c.replaced_auto)} replace automatic cues` : "") +
           (c.removed ? `, ${n(c.removed)} of yours removed` : "") + (c.past_end ? `, ${n(c.past_end)} past the end of the track skipped` : "") + "."),
         c.conflicts ? h("p", { class: "warn" }, `${n(c.conflicts)} hot cue${c.conflicts === 1 ? "" : "s"} not imported: you already use that slot in DKPRP. Your cue stays.`) : null,
-        h("p", {}, h("b", {}, "Playlists: "), p.playlists ? `${n(p.playlists)} into the folder “${p.into_folder}”` + (p.folders ? ` (${n(p.folders)} folders)` : "") + "." : "none."),
+        h("p", {}, h("b", {}, "Playlists: "), p.playlists ? `${n(p.playlists)} into the folder “${p.into_folder}”` + (p.folders ? ` (${plural(p.folders, "folder")})` : "") + "." : "none."),
         details(`Not found (${n(p.missing)})`, (p.missing_list || []).map((m) => `${m.title} — ${m.path}`)),
         details(`Slots already used (${n(c.conflicts)})`, (c.conflict_list || []).map((x) => `${x.title}: hot cue ${String.fromCharCode(64 + x.slot)} is ${fmtMs(x.ours_ms)} in DKPRP, ${fmtMs(x.theirs_ms)} in ${label}`)),
-        details(`Notes (${p.notes.length})`, p.notes));
+        details(`Notes (${p.notes.length})`, p.notes)].filter(Boolean));
       go.disabled = !(p.in_library || p.to_add);
     } catch (e) { out.replaceChildren(h("p", { class: "warn" }, e.message)); }
   };
