@@ -4,7 +4,7 @@
 //!
 //! Synthetic, not real: it shows the importer agrees with the documentation, not with every Serato / rekordbox
 //! version. Called from usb.rs's database test (the database location is process-wide). Needs Python 3
-//! (`DKPRP_PYTHON` to say which); `DKPRP_SYNTH_BULK` sets the number of bulk tracks (default 1200).
+//! (`DKPRP_PYTHON` to say which; skipped with one line when there is none); `DKPRP_SYNTH_BULK` sets the number of bulk tracks (default 1200).
 
 use super::*;
 use std::time::Instant;
@@ -15,15 +15,20 @@ fn key(p: &str) -> String {
     path_key(p)
 }
 
-fn generate(out: &Path) -> Value {
+/// None when there is no Python 3 on this machine (and `DKPRP_PYTHON` doesn't name one): the test is skipped.
+/// A Python that is there but fails to write the libraries is a failure.
+fn generate(out: &Path) -> Option<Value> {
+    use std::process::Command;
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/import_libraries/gen.py");
     let bulk = std::env::var("DKPRP_SYNTH_BULK").unwrap_or_else(|_| "1200".into());
-    let pythons: Vec<String> = std::env::var("DKPRP_PYTHON").ok().into_iter().chain(["python3".to_string(), "python".to_string()]).collect();
-    let ok = pythons.iter().any(|py| {
-        std::process::Command::new(py).arg(&script).arg(out).args(["--bulk", &bulk]).status().map(|s| s.success()).unwrap_or(false)
-    });
-    assert!(ok, "tests/import_libraries/gen.py did not run (needs Python 3; set DKPRP_PYTHON)");
-    serde_json::from_slice(&std::fs::read(out.join("expected.json")).unwrap()).unwrap()
+    let is_py3 = |py: &str| Command::new(py).args(["-c", "import sys; sys.exit(sys.version_info[0] != 3)"]).status().map(|s| s.success()).unwrap_or(false);
+    let py = match std::env::var("DKPRP_PYTHON") {
+        Ok(py) => py,
+        Err(_) => ["python3", "python"].into_iter().find(|py| is_py3(py))?.to_string(),
+    };
+    let ok = Command::new(&py).arg(&script).arg(out).args(["--bulk", &bulk]).status().map(|s| s.success()).unwrap_or(false);
+    assert!(ok, "tests/import_libraries/gen.py failed with {py}");
+    Some(serde_json::from_slice(&std::fs::read(out.join("expected.json")).unwrap()).unwrap())
 }
 
 fn sorted(mut v: Vec<C>) -> Vec<C> {
@@ -111,7 +116,10 @@ fn playlist_id(path: &[&str]) -> i64 {
 
 pub fn run(tmp: &Path) {
     let out = tmp.join("synthetic");
-    let exp = generate(&out);
+    let Some(exp) = generate(&out) else {
+        eprintln!("synthetic import test skipped: Python 3 not found");
+        return;
+    };
     serato(&exp["serato"]);
     rekordbox(&exp["rekordbox"], tmp);
 }
