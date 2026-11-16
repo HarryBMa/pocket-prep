@@ -1,4 +1,4 @@
-//! Pulse: the beat and downbeat tracker that the DECK001 firmware runs (model p13, firmware patch 2.2.134h2).
+//! Pulse: the beat and downbeat tracker that the DECK001 firmware runs (model PULSE001, firmware patch 2.2.134h2).
 //!
 //! The C++ lives in `native/pulse/` (copies of the firmware's files, which must stay byte-identical to it:
 //! see `native/pulse/MANIFEST.md`), and `pulse_ffi.cpp` gives it a plain C ABI. This module is the safe
@@ -8,9 +8,13 @@
 //!
 //! Two numbers Pulse measures predict a fault on tracks it was never trained on, so they are turned into
 //! chances here (`tempo_doubt`, `bar_doubt`); the UI shows them as a confidence light. Their formulas were
-//! fitted for p13 (see `claude/DECK001_pulse_retrain_phase_confidence.md`, section 2b): change the weights,
+//! fitted for PULSE001 (see `claude/DECK001_pulse_retrain_phase_confidence.md`, section 2b): change the weights,
 //! refit the formulas.
 use std::os::raw::{c_double, c_int};
+
+/// The Pulse model in `native/pulse/pulse_weights.h` (the first production model; training run p13_w24_l6_p4bal).
+/// Record it with every analysis so a later model change can find the grids made with this one.
+pub const MODEL: &str = "PULSE001";
 
 /// Snap a fitted tempo to a whole BPM when it is within this distance (same as the firmware).
 pub const INTEGER_SNAP_BPM: f64 = 0.02;
@@ -69,7 +73,7 @@ extern "C" {
 pub struct PulseOptions {
     /// Worker threads; 0 = cores - 1, at most 3. Pass 1 when several analyses already run at once.
     pub threads: i32,
-    /// Halve a grid whose every other beat is weak (the deck's double-time rule). Keep it on: p13 relies on it.
+    /// Halve a grid whose every other beat is weak (the deck's double-time rule). Keep it on: PULSE001 relies on it.
     pub double_time_rule: bool,
     /// Move the grid a few ms onto the drum hits (the deck's DECK001_PULSE_PHASE switch, off by default there).
     pub refine_phase: bool,
@@ -117,14 +121,14 @@ pub struct PulseGrid {
 
 impl PulseGrid {
     /// Chance (0..1) that the tempo is wrong (usually double or half time), from `grid_activation`.
-    /// p13, fitted on 416 mixed-genre tracks, tested on 241 tracks no Pulse model trained on: AUC 0.90.
+    /// PULSE001, fitted on 416 mixed-genre tracks, tested on 241 tracks no Pulse model trained on: AUC 0.90.
     /// Reliability there: predicted 0-10 % -> 0.7 % wrong, 10-20 % -> 11.5 %, 20-35 % -> 20.8 %, 50-70 % -> 75 %.
     pub fn tempo_doubt(&self) -> f64 {
         logistic(7.578 - 11.368 * self.grid_activation)
     }
 
     /// Chance (0..1) that the bar line (beat 1) is wrong, from `bar_vote_margin`.
-    /// p13, 193 hand-labelled DJ tracks (Raveform test), 5-fold cross-fitted: AUC 0.78 (raw margin 0.84).
+    /// PULSE001, 193 hand-labelled DJ tracks (Raveform test), 5-fold cross-fitted: AUC 0.78 (raw margin 0.84).
     pub fn bar_doubt(&self) -> f64 {
         logistic(0.757 - 3.781 * self.bar_vote_margin)
     }
@@ -222,6 +226,7 @@ mod tests {
     #[test]
     fn abi_is_2() {
         assert_eq!(abi_version(), 2);
+        assert_eq!(MODEL, "PULSE001");
     }
 
     #[test]
@@ -254,6 +259,13 @@ mod tests {
         g.grid_activation = 0.3;
         g.bar_vote_margin = 0.0;
         assert!(g.tempo_doubt() > 0.9 && g.bar_doubt() > 0.6, "tempo {} bar {}", g.tempo_doubt(), g.bar_doubt());
+    }
+
+    #[test]
+    fn rejects_empty_and_mismatched_input() {
+        assert!(analyse(&[], &[], 22050, 1).is_none());
+        assert!(analyse(&[0.0; 10], &[0.0; 9], 22050, 1).is_none());
+        assert!(analyse(&[0.0; 10], &[0.0; 10], 0, 1).is_none());
     }
 
     /// Real library tracks for the comparison with the deck's `pulse_cli` (DKPRP only: needs the library database and
@@ -302,12 +314,5 @@ mod tests {
                 None => println!("DUMP\t{id}\t{}\t{}\tnone\tnone\t{ms:.0}\t{}", audio.sample_rate, file.display(), r["title"].as_str().unwrap_or("")),
             }
         }
-    }
-
-    #[test]
-    fn rejects_empty_and_mismatched_input() {
-        assert!(analyse(&[], &[], 22050, 1).is_none());
-        assert!(analyse(&[0.0; 10], &[0.0; 9], 22050, 1).is_none());
-        assert!(analyse(&[0.0; 10], &[0.0; 10], 0, 1).is_none());
     }
 }

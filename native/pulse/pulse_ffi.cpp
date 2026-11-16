@@ -1,6 +1,6 @@
 // C ABI around PulseBeat::analyze, so Rust (DKPRP) can call it without C++ types crossing the boundary.
 //
-// ABI 2 (14 Nov 2026, Pulse p13): pulse_analyze2 takes the options and returns every number Pulse measures,
+// ABI 2 (14 Nov 2026, Pulse PULSE001): pulse_analyze2 takes the options and returns every number Pulse measures,
 // including the two that predict faults (grid_activation -> wrong tempo, bar_vote_margin -> wrong bar line) and
 // the phase stage's result. pulse_analyze (ABI 1, DKPRP branch pulse-grid) is kept unchanged for old callers.
 // Both return 1 when Pulse found a steady grid (>= 60 % of beat peaks on one tempo line), else 0.

@@ -411,7 +411,7 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     let pulse_ms = t_pulse.elapsed().as_secs_f64() * 1000.0;
     let (g, grid_source, grid_disagreement) = choose_grid(pulse.as_ref(), r.grid.as_ref(), bpm_range);
     let round3 = |x: f64| (x * 1000.0).round() / 1000.0;
-    let pulse_diag = pulse.map(|p| json!({"bpm": p.bpm, "raw_bpm": p.raw_bpm, "on_grid": p.on_grid, "bar_share": p.bar_share,
+    let pulse_diag = pulse.map(|p| json!({"model": crate::pulse::MODEL, "bpm": p.bpm, "raw_bpm": p.raw_bpm, "on_grid": p.on_grid, "bar_share": p.bar_share,
         "beat_peaks": p.beat_peaks, "halved": p.halved, "grid_activation": p.grid_activation, "bar_vote_margin": p.bar_vote_margin,
         "tempo_doubt": round3(p.tempo_doubt()), "bar_doubt": round3(p.bar_doubt()), "ms": pulse_ms.round()}));
     let beat = 60.0 / g.bpm;
@@ -654,6 +654,7 @@ mod tests {
             let a = analyse_audio(&AudioBuffer::new(sr, y.clone(), y), None, (85.0, 175.0));
             assert_eq!(a["grid_source"].as_str(), Some(want), "{bpm}@{sr}: pulse {} grid_disagreement {}", a["pulse"], a["grid_disagreement"]);
             assert!(a["pulse"]["on_grid"].is_number(), "{bpm}@{sr}: pulse diagnostics missing");
+            assert_eq!(a["pulse"]["model"].as_str(), Some("PULSE001"), "{bpm}@{sr}: the model is recorded");
             if want == "clubcraft" {
                 let d = &a["grid_disagreement"];
                 assert!(d["pulse_bpm"].is_number() && d["clubcraft_bpm"].is_number() && d["ratio"].is_number(), "{bpm}@{sr}: {d}");

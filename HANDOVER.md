@@ -36,7 +36,7 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   auto cues (A start, B first drop, C breakdown, D outro; phrase lines, <= 1 per 16-bar phrase).
   Analysis VERSION 7 (see "Beat grid: PULSE001" below); older analyses are redone at startup.
 - `pulse.rs` + `native/pulse/`: PULSE001 (formerly Pulse; the code, files, JSON field `pulse` and the value
-  `grid_source: "pulse"` keep the old name), the DECK001 firmware's own beat / downbeat tracker (model p13), compiled by
+  `grid_source: "pulse"` keep the old name), the DECK001 firmware's own beat / downbeat tracker (model PULSE001, training run p13), compiled by
   `build.rs` with the `cc` crate (MSVC `/O2 /fp:fast`, else `-O3 -ffast-math`: about 10x faster than unoptimised).
 - `stems.rs`: ClubCraft's `clubcraft-stems` (htdemucs, Quality::Fast): CoreML on Mac if the
   .mlmodelc exists, DirectML on Windows only if its self-check vs CPU passes, else CPU (~41 s per
@@ -92,7 +92,8 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   `bar_doubt >= 0.35` (beat 1 may be wrong; about 1 in 9, catches almost half of the wrong bar lines), and a recorded
   disagreement. They appear in needs-attention and in the ready ring's grid segment, only while the grid is neither
   confirmed by ear nor nudged, and the doubts only when PULSE001's grid is the one used. `on_grid` does not predict
-  faults: never use it as a quality light. The two formulas were fitted for p13: new weights, refit them.
+  faults: never use it as a quality light. The two formulas were fitted for PULSE001 (p13): new weights, refit them. The analysis records
+  `pulse.model` (`crate::pulse::MODEL`, "PULSE001") so grids made by a later model can be found.
 - **native/pulse is copied from the PULSE001 package; replace, never edit; check the MD5s** in `native/pulse/MANIFEST.md`.
   `.gitattributes` marks the three firmware files `-text` so git keeps their bytes (pulse_weights.h has CRLF).
 - **Same as the deck's C++** (14 Nov, `dump_library_for_pulse_cli` with the snap off, then the deck build
