@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, convert, deck_link, firmware, import, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -765,6 +765,45 @@ async fn midi_map_save_as(P(name): P<String>) -> R {
     }).await
 }
 
+// ── Controller profiles (controllers.rs) ─────────────────────────────────────
+
+async fn controllers_list() -> R { blocking(|| Ok(controllers::list()?)).await }
+async fn controller_get(P(id): P<String>) -> R { blocking(move || Ok(controllers::read(&id)?)).await }
+async fn controller_put(P(id): P<String>, Json(mut b): Json<Value>) -> R {
+    blocking(move || {
+        b["id"] = json!(controllers::slug(&id));
+        Ok(controllers::write(&b)?)
+    }).await
+}
+async fn controller_delete(P(id): P<String>) -> R { blocking(move || Ok(controllers::delete(&id)?)).await }
+/// What a profile gives the deck, without saving it.
+async fn controller_compile(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let p = controllers::normalise(&b)?;
+        let (rows, left_out) = controllers::compile(&p);
+        let name = controllers::map_name(p["id"].as_str().unwrap_or("controller"));
+        Ok(json!({"map": name, "map_text": midi::map_text(&name, &rows)?, "rows": rows, "left_out": left_out}))
+    }).await
+}
+async fn controller_from_map(Json(b): Json<Value>) -> R {
+    blocking(move || Ok(controllers::from_map(b["name"].as_str().unwrap_or(""))?)).await
+}
+async fn controller_for_port(Query(q): Query<std::collections::HashMap<String, String>>) -> R {
+    blocking(move || Ok(json!({"profile": controllers::for_port(q.get("port").map(String::as_str).unwrap_or(""))?}))).await
+}
+/// Send MIDI bytes ("90 24 7F ...") to the controller: `{bytes, ports}` (ports: the profile's feedback_port names).
+async fn midi_send(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let bytes = controllers::parse_hex(b["bytes"].as_str().unwrap_or(""))?;
+        let wanted: Vec<String> = b["ports"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let input = midi::open_input();
+        let port = midi::pick_output(&wanted, input.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("This controller has no MIDI output that DKPRP can find (no LEDs to light)"))?;
+        midi::send(&port, &bytes)?;
+        Ok(json!({"sent": bytes.len(), "port": port}))
+    }).await
+}
+
 // ── Static UI ────────────────────────────────────────────────────────────────
 
 async fn static_file(uri: axum::http::Uri) -> Response {
@@ -845,6 +884,12 @@ pub fn router() -> Router {
         .route("/api/midi/maps", get(midi_maps))
         .route("/api/midi/maps/{name}", get(midi_map_get).put(midi_map_put).delete(midi_map_delete))
         .route("/api/midi/maps/{name}/save_as", post(midi_map_save_as))
+        .route("/api/midi/send", post(midi_send))
+        .route("/api/controllers", get(controllers_list))
+        .route("/api/controllers/compile", post(controller_compile))
+        .route("/api/controllers/from_map", post(controller_from_map))
+        .route("/api/controllers/for_port", get(controller_for_port))
+        .route("/api/controllers/{id}", get(controller_get).put(controller_put).delete(controller_delete))
         .route("/api/system", get(system))
         .route("/api/models", get(|| async { let mut s = models::status(); s["roformer"] = roformer::status(); Json(s) }).post(|| async { blocking(|| Ok(json!({"job": models::fetch()?}))).await }))
         .route("/api/models/roformer", post(|| async { blocking(|| Ok(json!({"job": roformer::fetch()?}))).await }))

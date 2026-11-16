@@ -882,6 +882,7 @@ mod export_tests {
         // same database, so they run here too.
         library::filter_test(&tmp);
         crate::import::library_test(&tmp);
+        crate::controllers::data_test();
         crate::import::synthetic_test::run(&tmp);
         let _ = std::fs::remove_dir_all(&tmp);
     }

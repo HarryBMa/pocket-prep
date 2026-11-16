@@ -55,7 +55,7 @@ pub fn inputs() -> Result<Value> {
     let m = client()?;
     let names: Vec<String> = m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect();
     let open = CONN.lock().unwrap().as_ref().map(|c| c.1.clone());
-    Ok(json!({"inputs": names, "open": open}))
+    Ok(json!({"inputs": names, "outputs": outputs(), "open": open}))
 }
 
 /// Listen to the input called `name` (closes the one before). An empty name just closes.
@@ -93,6 +93,57 @@ pub fn events(since: u64) -> Value {
     let list: Vec<Value> = ev.0.iter().filter(|e| e.seq > since).map(|e| json!({
         "seq": e.seq, "ms": e.ms, "kind": e.kind, "channel": e.channel, "number": e.number, "value": e.value})).collect();
     json!({"seq": ev.1, "open": open, "events": list})
+}
+
+// ── Output (LEDs, a controller's start / stop messages) ───────────────────────
+
+static OUT: Mutex<Option<(midir::MidiOutputConnection, String)>> = Mutex::new(None);
+
+/// Names of the MIDI outputs on this computer.
+pub fn outputs() -> Vec<String> {
+    let Ok(m) = midir::MidiOutput::new("DKPRP") else { return vec![] };
+    m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()
+}
+
+/// The same device's output: a name in `wanted` first, then the input's own name, then the same name without the
+/// numbers Windows puts around it ("2- Pico MIDI" / "Pico MIDI 1").
+pub fn pick_output(wanted: &[String], input: Option<&str>) -> Option<String> {
+    let outs = outputs();
+    let core = |s: &str| s.trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == ' ')
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').to_lowercase();
+    for w in wanted.iter().map(String::as_str).chain(input) {
+        if let Some(o) = outs.iter().find(|o| o.eq_ignore_ascii_case(w)) { return Some(o.clone()); }
+        if let Some(o) = outs.iter().find(|o| !core(w).is_empty() && core(o) == core(w)) { return Some(o.clone()); }
+    }
+    None
+}
+
+/// Sends raw MIDI bytes (one or more complete messages) to the output called `port`.
+pub fn send(port: &str, bytes: &[u8]) -> Result<()> {
+    let mut slot = OUT.lock().unwrap();
+    if slot.as_ref().map(|s| s.1.as_str()) != Some(port) {
+        if let Some((c, _)) = slot.take() { c.close(); }
+        let m = midir::MidiOutput::new("DKPRP").map_err(|e| anyhow!("MIDI is not available: {e}"))?;
+        let p = m.ports().into_iter().find(|p| m.port_name(p).ok().as_deref() == Some(port))
+            .ok_or_else(|| anyhow!("MIDI output not found: {port}"))?;
+        let c = m.connect(&p, "dkprp-out").map_err(|e| anyhow!("Could not open {port}: {e}"))?;
+        *slot = Some((c, port.to_string()));
+    }
+    let (c, _) = slot.as_mut().unwrap();
+    // midir wants one message per send: split at status bytes (SysEx runs to F7).
+    let mut i = 0;
+    while i < bytes.len() {
+        let end = if bytes[i] == 0xF0 { bytes[i..].iter().position(|b| *b == 0xF7).map(|p| i + p + 1).unwrap_or(bytes.len()) }
+                  else { bytes[i + 1..].iter().position(|b| *b >= 0x80).map(|p| i + 1 + p).unwrap_or(bytes.len()) };
+        c.send(&bytes[i..end]).map_err(|e| anyhow!("Sending to {port} failed: {e}"))?;
+        i = end;
+    }
+    Ok(())
+}
+
+/// The input being listened to, if any.
+pub fn open_input() -> Option<String> {
+    CONN.lock().unwrap().as_ref().map(|c| c.1.clone())
 }
 
 // ── Maps ─────────────────────────────────────────────────────────────────────

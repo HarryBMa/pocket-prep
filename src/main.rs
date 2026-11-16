@@ -11,6 +11,7 @@
 
 mod analysis;
 mod config;
+mod controllers;
 mod convert;
 mod db;
 mod deck_link;
