@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Scores mix-in / mix-out candidates against the M-DJCUE cue-point annotations (target for task 2.2).
+
+    python tools/eval_mdjcue.py <M-DJCUE folder> <analysis folder>
+
+<M-DJCUE folder> holds `M-DJCUE-master/annotations/*.jams`; <analysis folder> holds DKPRP's analysis of the
+aligned audio, one `<track>.m4a.json` per track (cargo test --release -- --ignored analyse_folder).
+
+Reference (the dataset's own rules): three annotators per track; marks within 0.5 s are one position; a
+position counts when at least two of the three marked it. Cue-ins exist only in the intro (up to the first
+beat of the main section), cue-outs only after the main section starts, so candidates are scored only inside
+those zones. A cue-out may carry a fade region (time .. time + duration): a candidate inside any annotator's
+region also counts.
+
+Reported per candidate rule: tracks, hit rate (tracks whose single candidate hits), and for rules with several
+candidates per track: recall (agreed positions that have a candidate within the tolerance), precision
+(candidates in the zone that hit) and tracks with at least one hit. Tolerances: 0.5 s and one beat.
+Also checks the audio against the annotation: how far the marked cues are from DKPRP's beats and bar starts.
+"""
+import glob
+import json
+import os
+import statistics
+import sys
+
+TOL = 0.5
+
+
+def positions(jam, label):
+    """Merged positions: [(time, annotators)], and fade regions [(start, end)]."""
+    marks, regions = [], []
+    for i, a in enumerate(jam["annotations"]):
+        for d in a["data"]:
+            if d["value"]["label"] == label:
+                marks.append((d["time"], i))
+                if d.get("duration"):
+                    regions.append((d["time"], d["time"] + d["duration"]))
+    marks.sort()
+    groups = []
+    for t, who in marks:
+        if groups and t - groups[-1][-1][0] <= TOL:
+            groups[-1].append((t, who))
+        else:
+            groups.append([(t, who)])
+    n = len(jam["annotations"])
+    return [(statistics.mean(t for t, _ in g), len({w for _, w in g}) / n) for g in groups], regions
+
+
+def grid(a):
+    beat = a["period_ms"] / 1000.0
+    first = a["first_beat_ms"] / 1000.0
+    bar0 = a["phrases"]["first_downbeat_ms"] / 1000.0
+    return beat, first, bar0, a.get("beats_per_bar", 4)
+
+
+def nearest(t, anchor, step):
+    return abs((t - anchor + step / 2) % step - step / 2)
+
+
+def lines(a, bars, start=None, end=None):
+    """Every `bars`-bar line of the grid between start and end (seconds)."""
+    beat, _, bar0, bpb = grid(a)
+    step, dur = bars * bpb * beat, a["duration_ms"] / 1000.0
+    t, out = bar0, []
+    while t < dur:
+        if (start is None or t >= start - 1e-6) and (end is None or t <= end + 1e-6):
+            out.append(t)
+        t += step
+    return out
+
+
+def section_starts(a, kinds=None):
+    return [s["start_ms"] / 1000.0 for s in a.get("sections", []) if kinds is None or s["kind"] in kinds]
+
+
+def first_core(a):
+    """Start of the first section that is not an intro (the end of the mix-in zone as DKPRP sees it)."""
+    for s in a.get("sections", []):
+        if s["kind"].lower() != "intro":
+            return s["start_ms"] / 1000.0
+    return 0.0
+
+
+RULES_IN = {
+    "DKPRP mix_in_ms (ClubCraft planner)": lambda a: [a["mix_in_ms"] / 1000.0] if a.get("mix_in_ms") is not None else [],
+    "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
+    "baseline: first downbeat": lambda a: [a["phrases"]["first_downbeat_ms"] / 1000.0],
+    "baseline: every section start": lambda a: section_starts(a),
+    "baseline: every 8-bar line, first 64 bars": lambda a: lines(a, 8)[:9],
+    "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
+}
+RULES_OUT = {
+    "DKPRP mix_out_ms (ClubCraft planner)": lambda a: [a["mix_out_ms"] / 1000.0] if a.get("mix_out_ms") is not None else [],
+    "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
+    "baseline: outro start": lambda a: [a["phrases"]["outro_start_ms"] / 1000.0] if a["phrases"].get("outro_start_ms") is not None else [],
+    "baseline: every section start after the intro": lambda a: [t for t in section_starts(a) if t > first_core(a) + 1e-6],
+    "baseline: every 16-bar line after the intro": lambda a: lines(a, 16, start=first_core(a) + 1.0),
+    "baseline: 32 bars before the end": lambda a: lines(a, 8)[-5:-4],
+}
+
+
+def score(rules, label, tracks, tol_beats=None):
+    out = []
+    for name, rule in rules.items():
+        n = have = one_hit = cands = cand_hits = refs = ref_hits = 0
+        for jam, a in tracks:
+            pos, regions = positions(jam, label)
+            agreed = [t for t, share in pos if share >= 0.66]
+            anyone = [t for t, _ in pos]
+            if not agreed:
+                continue
+            n += 1
+            tol = TOL if tol_beats is None else tol_beats * a["period_ms"] / 1000.0
+            # The zone the annotators covered: cue-ins up to their last mark, cue-outs from their first.
+            lo, hi = (0.0, max(anyone) + tol) if label == "IN" else (min(anyone) - tol, 1e9)
+            c = [t for t in rule(a) if lo <= t <= hi]
+            hit = lambda t: any(abs(t - r) <= tol for r in agreed) or any(s - tol <= t <= e + tol for s, e in regions)
+            hits = [t for t in c if hit(t)]
+            have += 1 if c else 0
+            one_hit += 1 if hits else 0
+            cands += len(c)
+            cand_hits += len(hits)
+            refs += len(agreed)
+            ref_hits += sum(1 for r in agreed if any(abs(t - r) <= tol for t in c))
+        pct = lambda x, y: "%5.1f %%" % (100.0 * x / y) if y else "   -   "
+        out.append("  %-46s tracks %3d  with a candidate %3d  >=1 hit %s  precision %s (%d/%d)  recall %s (%d/%d)"
+                   % (name, n, have, pct(one_hit, n), pct(cand_hits, cands), cand_hits, cands, pct(ref_hits, refs), ref_hits, refs))
+    return out
+
+
+def main():
+    data, analysis = sys.argv[1], sys.argv[2]
+    tracks, problems = [], []
+    for f in sorted(glob.glob(os.path.join(data, "M-DJCUE-master", "annotations", "*.jams"))):
+        name = os.path.basename(f)[:-5]
+        af = os.path.join(analysis, name + ".m4a.json")
+        if os.path.exists(af):
+            tracks.append((name, json.load(open(f, encoding="utf-8")), json.load(open(af, encoding="utf-8"))))
+    print("%d tracks with audio and analysis" % len(tracks))
+
+    # 1. Does the audio match the annotation? Marked cues should sit on beats, and mostly on bar starts.
+    print("\nAudio check (marked cues against DKPRP's grid; marks are precise to 0.1 s):")
+    good, bar_agree = [], 0
+    for name, jam, a in tracks:
+        beat, first, bar0, bpb = grid(a)
+        marks = [d["time"] for an in jam["annotations"] for d in an["data"]]
+        d_beat = statistics.median(nearest(t, first, beat) for t in marks)
+        on_bar = sum(nearest(t, bar0, beat * bpb) <= 0.12 for t in marks) / len(marks)
+        dur = a["duration_ms"] / 1000.0 - jam["file_metadata"]["duration"]
+        ok = d_beat <= 0.08
+        # Which beat of DKPRP's bar most marks sit on (0 = the annotators' bar starts are DKPRP's bar starts).
+        phase = max(range(bpb), key=lambda k: sum(round((t - bar0) / beat) % bpb == k for t in marks))
+        if ok:
+            good.append((jam, a))
+            bar_agree += phase == 0
+        else:
+            problems.append(name)
+        print("  %s  median off-beat %.3f s  on a bar start %3.0f %%  duration %+6.2f s  %5.1f BPM (%s)  %s"
+              % ("ok  " if ok else "FAIL", d_beat, 100 * on_bar, dur, a["bpm"], a["grid_source"], name))
+    print("  %d of %d pass (median distance to a beat <= 0.08 s). Failing tracks are left out below: either the audio is"
+          " another version, or DKPRP's grid is wrong for it (old vinyl with drifting tempo)." % (len(good), len(tracks)))
+    print("  On %d of the %d passing tracks the marks sit on DKPRP's bar starts; on the other %d they sit on another beat of"
+          " the bar (DKPRP's bar line and the annotators' differ). All passing tracks are scored below."
+          % (bar_agree, len(good), len(good) - bar_agree))
+
+    for title, beats in (("0.5 s", None), ("one beat", 1.0)):
+        print("\nCue-in (mix in), tolerance %s:" % title)
+        print("\n".join(score(RULES_IN, "IN", good, beats)))
+        print("Cue-out (mix out), tolerance %s:" % title)
+        print("\n".join(score(RULES_OUT, "OUT", good, beats)))
+
+
+if __name__ == "__main__":
+    main()

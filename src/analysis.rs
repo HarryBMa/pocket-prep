@@ -654,6 +654,33 @@ mod tests {
         assert_eq!((src, g.bpm), ("pulse", 124.0));
     }
 
+    /// Evaluation tool (not a test): analyses every audio file in a folder as DKPRP does a new track (no stems,
+    /// default tempo range) and writes `<file name>.json` into the output folder, skipping files already done.
+    ///   DKPRP_EVAL_IN=<folder> DKPRP_EVAL_OUT=<folder> cargo test --release -- --ignored analyse_folder --nocapture
+    #[test]
+    #[ignore]
+    fn analyse_folder() {
+        let (dir, out) = (std::path::PathBuf::from(std::env::var("DKPRP_EVAL_IN").expect("set DKPRP_EVAL_IN")),
+                          std::path::PathBuf::from(std::env::var("DKPRP_EVAL_OUT").expect("set DKPRP_EVAL_OUT")));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::library::is_audio(p)).collect();
+        files.sort();
+        for (i, f) in files.iter().enumerate() {
+            let to = out.join(format!("{}.json", f.file_name().unwrap().to_string_lossy()));
+            if to.exists() {
+                continue;
+            }
+            match clubcraft_audio::decode::decode_native(f) {
+                Ok(audio) => {
+                    let a = analyse_audio(&audio, None, (85.0, 175.0));
+                    std::fs::write(&to, serde_json::to_vec(&a).unwrap()).unwrap();
+                    eprintln!("{}/{} {} bpm {} {}", i + 1, files.len(), a["grid_source"], a["bpm"], f.display());
+                }
+                Err(e) => eprintln!("{}/{} can't decode {}: {e:#}", i + 1, files.len(), f.display()),
+            }
+        }
+    }
+
     /// The Pulse cross-check: where Pulse and ClubCraft agree (124 BPM) Pulse's grid is used; where Pulse locks 3:4
     /// (174 BPM synthetic) ClubCraft's grid is kept and the disagreement recorded.
     #[test]
