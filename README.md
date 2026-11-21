@@ -27,6 +27,14 @@ because the installer isn't code-signed: click **More info > Run anyway**.
 3. **Export** to an exFAT or FAT32 USB drive. Drives that already hold a rekordbox library
    from another program are never overwritten.
 
+**Show automation (OSC):** a track can carry OSC lanes that drive lights or visuals: a value that
+follows the music (for example light intensity) and one-off messages (a scene change on the drop).
+Open a track, press the lightning button under the waveform, then **Draft from analysis**, or add and
+edit lanes by hand. Set where they go in Settings → OSC. The export writes them to the card and DECK001
+sends them while the track plays; **Send while previewing** sends them from DKPRP so you can check them.
+**Tablet control** (Settings) saves an OSC/PILOT layout that drives DECK001 from a tablet. See
+[docs/OSC.md](docs/OSC.md).
+
 ## Building from source
 
 See [HANDOVER.md](HANDOVER.md) (layout, build, tests) and [docs/](docs/) (card layout,

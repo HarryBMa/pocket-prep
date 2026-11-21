@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, osc, oscpilot, player, roformer, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -358,6 +358,67 @@ async fn put_cues(P(tid): P<i64>, Json(cues): Json<Vec<Value>>) -> R {
         let hid = library::set_cues(tid, &cues)?;
         Ok(json!({"cues": library::cues(tid)?, "undo": hid}))
     }).await
+}
+
+// ── Show automation: OSC lanes (src/osc.rs, docs/OSC.md) ─────────────────────
+
+async fn get_osc(P(tid): P<i64>) -> R {
+    // The page loads a track's lanes before it can play it, so the audition thread is started here (it sleeps while off).
+    osc::start();
+    blocking(move || { track_or_404(tid)?; Ok(json!({"lanes": osc::lanes(tid)?})) }).await
+}
+
+/// Replace the track's lanes (the editor sends the whole list after each edit); one undo per call.
+async fn put_osc(P(tid): P<i64>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let lanes: Vec<osc::Lane> = serde_json::from_value(b["lanes"].clone())
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("These OSC lanes can't be read: {e}")))?;
+        let (lanes, hid) = osc::set_lanes(tid, lanes, "edit_osc_lanes").map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+        Ok(json!({"lanes": lanes, "undo": hid}))
+    }).await
+}
+
+/// Draft lanes from the analysis and add them to the track's lanes (nothing is replaced; Undo removes them).
+async fn draft_osc(P(tid): P<i64>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let (lanes, added, hid) = osc::add_draft(tid).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+        Ok(json!({"lanes": lanes, "added": added, "undo": hid}))
+    }).await
+}
+
+/// The browser player's state (track, position, playing, rate, seek), for audition when the page's own <audio> plays.
+/// The practice player needs no reports: osc.rs reads its position directly.
+async fn osc_audition(Json(b): Json<Value>) -> Json<Value> {
+    osc::report(b["track_id"].as_i64().unwrap_or(0), b["position_ms"].as_f64().unwrap_or(0.0), b["playing"].as_bool().unwrap_or(false),
+                b["rate"].as_f64().unwrap_or(1.0), b["seek"].as_bool().unwrap_or(false));
+    Json(json!({"ok": true}))
+}
+
+// ── Tablet control: the OSC/PILOT layout for DECK001 (src/oscpilot.rs, docs/OSCPILOT.md) ─
+
+/// The deck's host for the layout's destination A, from Settings → OSC "DECK001 IP address". None (blank) writes the
+/// placeholder address, which OSC/PILOT lets you change.
+fn deck_host() -> Option<String> {
+    oscpilot::host_from_address(config::load_settings()["osc_deck_address"].as_str().unwrap_or(""))
+}
+
+/// From the desktop window: a native save dialog, answering `{"saved": path}` (`{"saved": null}` when cancelled).
+/// In a browser there is no dialog: it answers `{"unavailable": true}` and the page downloads the GET instead.
+async fn save_oscpilot() -> R {
+    let Some(app) = APP.get().cloned() else { return Ok(Json(json!({"unavailable": true}))) };
+    blocking(move || {
+        let Some(path) = app.dialog().file().set_file_name("DECK001.plt").add_filter("OSC/PILOT project", &["plt"])
+            .blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(json!({"saved": null})) };
+        std::fs::write(&path, oscpilot::deck001_layout_bytes(deck_host().as_deref()))?;
+        Ok(json!({"saved": path.to_string_lossy()}))
+    }).await
+}
+
+async fn get_oscpilot() -> Response {
+    ([(header::CONTENT_TYPE, "application/json"), (header::CONTENT_DISPOSITION, "attachment; filename=\"DECK001.plt\"")],
+     oscpilot::deck001_layout_bytes(deck_host().as_deref())).into_response()
 }
 
 async fn import_files(Json(b): Json<Value>) -> R {
@@ -710,7 +771,20 @@ async fn get_settings() -> Json<Value> {
 }
 
 async fn put_settings(Json(v): Json<Row>) -> R {
-    blocking(move || Ok(json!(config::save_settings(&v)?))).await
+    blocking(move || {
+        let mut v = v;
+        // OSC targets are checked here (host without spaces, port 1-65535), so a bad one is refused with a reason.
+        if let Some(t) = v.get("osc_targets").cloned() {
+            v.insert("osc_targets".into(), osc::clean_targets(&t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?);
+        }
+        // The DECK001 IP address is kept as a bare host (http://192.168.1.20:80/ → 192.168.1.20), as the layout uses it.
+        if let Some(a) = v.get("osc_deck_address").cloned() {
+            v.insert("osc_deck_address".into(), json!(oscpilot::host_from_address(a.as_str().unwrap_or("")).unwrap_or_default()));
+        }
+        let saved = config::save_settings(&v)?;
+        osc::touch();                    // audition picks up new targets or the on/off switch
+        Ok(json!(saved))
+    }).await
 }
 
 async fn system() -> Json<Value> {
@@ -837,6 +911,10 @@ pub fn router() -> Router {
         .route("/api/tracks/{tid}/stems/peaks", get(get_stem_peaks))
         .route("/api/tracks/{tid}/artwork", get(get_artwork))
         .route("/api/tracks/{tid}/cues", put(put_cues))
+        .route("/api/tracks/{tid}/osc", get(get_osc).put(put_osc))
+        .route("/api/tracks/{tid}/osc/draft", post(draft_osc))
+        .route("/api/osc/audition", post(osc_audition))
+        .route("/api/oscpilot/layout", get(get_oscpilot).post(save_oscpilot))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
         .route("/api/import/libraries", get(import_libraries))

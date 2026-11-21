@@ -425,6 +425,38 @@ td.lufs { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12
 .waves:hover .lane-tip, .waves.active .lane-tip { opacity: 1; }
 .waves.active .lane-tip { background: transparent; opacity: .8; }
 .wstack:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Show automation (OSC lanes): the same dark box and two-column grid as .wstack, so each lane's canvas is exactly as wide
+   as the waveform and shares its time axis. A dot per lane chooses it (the accent bar on the chosen one); the name sits
+   over the lane, like the waveform lanes' names. */
+.tp-osc { display: flex; flex-direction: column; gap: 8px; }
+.osc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ostack { background: var(--wave-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 10px 10px 0; display: grid; grid-template-columns: 28px minmax(0, 1fr); row-gap: 3px; }
+.olabel { border: 0; border-radius: 0; background: none; padding: 0; justify-content: center; align-self: stretch; color: #8a8a90; }
+.olabel i { display: block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.olabel:hover { background: rgba(255,255,255,.06); }
+.olabel.active { box-shadow: inset 3px 0 0 var(--accent); color: var(--accent); }
+.olabel.off i { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.owrap { position: relative; min-width: 0; }
+.owrap .lane-tip { opacity: .8; background: transparent; }
+.owrap:hover .lane-tip { opacity: 0; }
+.olane { display: block; width: 100%; height: 48px; cursor: crosshair; touch-action: none; }
+.olane.msg { height: 32px; }
+.olane:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.osc-props { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); }
+.osc-props:empty { display: none; }
+.osc-lane-h { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.fields.osc-fields { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.osc-row, .osc-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.osc-item { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.osc-item-h { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.osc-hint { font-size: 12.5px; }
+.tb-count { position: absolute; top: 2px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--surface-2); color: var(--ink-2); font-size: 10px; font-weight: 600; line-height: 16px; }
+/* Settings → OSC: one row per target */
+.osc-targets { display: grid; gap: 6px; margin-bottom: 6px; }
+.osc-tr { display: grid; grid-template-columns: 18px minmax(0, 1fr) 90px max-content; gap: 8px; align-items: center; }
+.osc-th { font-size: 11px; color: var(--ink-3); font-weight: 500; }
+.osc-on { margin: 0; font-size: 12px; color: var(--ink-2); }
+.osc-settings .field { margin: 8px 0; }
 .wave-empty { height: 160px; display: grid; place-items: center; font-size: 12px; color: #8a8a90; }
 .phrases { display: flex; gap: 3px; }
 .phrase { display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; padding: 0; min-width: 0; }

@@ -236,6 +236,13 @@ pub fn player() -> &'static Player {
     })
 }
 
+/// Where the practice player is, without starting it: (track, playing, position in ms of the track), or None when it
+/// isn't running or has no track loaded. Show automation (src/osc.rs) reads it 50 times a second, so nothing is copied.
+pub fn playhead() -> Option<(i64, bool, f64)> {
+    let s = PLAYER.get()?.snap.read().ok()?;
+    Some((s.track_id?, s.available && s.playing && !s.counting_in, s.position_ms))
+}
+
 impl Player {
     pub fn snapshot(&self) -> Snapshot {
         self.snap.read().unwrap().clone()

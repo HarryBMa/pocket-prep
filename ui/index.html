@@ -251,6 +251,21 @@
               </fieldset>
               <div class="form-foot"><button class="primary" type="submit">Save</button></div>
             </form>
+            <!-- Show automation (app.js renderOscSettings, src/osc.rs): OSC targets A-E, the audition switch, DECK001's IP -->
+            <section class="panel osc-settings" aria-label="OSC">
+              <div class="panel-head"><h2>OSC</h2></div>
+              <p class="muted">Show automation sends each track's OSC lanes to lighting or visuals software. Set up to five targets, A to E. The export writes them to the card, so DECK001 sends to the same places. A target that is off receives nothing.</p>
+              <div id="oscTargets" class="osc-targets"></div>
+              <label class="check"><input type="checkbox" id="oscAudition"> Send a track's lanes while it plays in DKPRP</label>
+              <label class="field">DECK001 IP address <input id="oscDeckAddress" spellcheck="false" placeholder="e.g. 192.168.1.20" title="Where the tablet layout sends its controls (port 9000). Find it on the deck's network settings. Blank: a placeholder you set in OSC/PILOT."></label>
+              <div class="form-foot"><button class="primary" type="button" id="oscSave">Save</button></div>
+            </section>
+            <!-- OSC/PILOT layout for DECK001 (app.js #oscPilotSave, src/oscpilot.rs, docs/OSCPILOT.md) -->
+            <section class="panel" aria-label="Tablet control">
+              <div class="panel-head"><h2>Tablet control</h2></div>
+              <p class="muted">Control DECK001 from a tablet or touchscreen with OSC/PILOT: play, hot cues, loops, tempo, the browser and AUTO PILOT, with the track, tempo and time shown live. The layout sends to the DECK001 IP address above, on port 9000.</p>
+              <div class="form-foot"><button class="ghost" type="button" id="oscPilotSave">Save OSC/PILOT layout…</button></div>
+            </section>
             <section class="panel" aria-label="Waveforms">
               <div class="panel-head"><h2>Waveforms</h2></div>
               <div class="pair">

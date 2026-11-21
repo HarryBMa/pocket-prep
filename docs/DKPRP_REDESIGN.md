@@ -221,3 +221,41 @@ DKPRP is for preparing tracks, not for playing or mixing, so the Library became 
 - **Brand**: the wordmark "DKPRP" in Fugaz One sits beside the waveform mark in the top bar again (hidden under 1100 px, where the
   mark stands alone). The practice panel follows the same language: Fugaz One for its title, uppercase Work Sans section heads,
   Hot Coral for what is on, the app's greys and radii.
+
+## Show automation: OSC lanes, and tablet control
+The prep-time half of Syndicate (formerly AUTO/PILOT): lights and visuals that follow the set without anyone at a desk.
+Format and deck rules: `docs/OSC.md`. Code: `src/osc.rs`, the "Show automation" block in `ui/app.js`.
+- **Where**: the lightning button in the open track's tool row (with the number of lanes) opens the section under the
+  waveforms; the choice is remembered on this computer. The lanes sit in a dark box with the same grid as the waveform
+  stack, so every lane is on the waveform's time axis and follows its zoom and scroll. A dot per lane chooses it (accent
+  bar on the chosen one, hollow when muted); the name sits over the lane. Envelopes are a line with a light fill,
+  message lanes are markers with the last part of the address and the values. Faint bar lines (the track's time
+  signature) show where points snap to; the playhead is the deck's amber.
+- **Lanes**: an envelope is a value that moves with the music (name, OSC address, decimal or whole number, lowest and
+  highest value); a message lane holds one-off messages (each with its own address and values). Both have targets
+  (A to E) and Mute. "Delete lane" has no confirmation: the toast's Undo brings it back.
+- **Editing**: double-click a lane to add a point or message (a new message copies the one before it), drag to move it
+  (it snaps to the beat grid, with the nudge applied; Shift places it freely), right-click deletes, double-click a point
+  jumps the playhead to it. The chosen point or message can be typed in below the lanes. Keys on a focused lane: Left /
+  Right choose, Alt+Left / Right move a beat (Shift: 10 ms), Up / Down change an envelope value by 5 % (Shift: 1 %),
+  Insert adds at the playhead, Delete or Backspace removes (never the track), Enter jumps to it, Page Up / Page Down go
+  to the other lanes. Every finished edit is one save with an Undo (keyboard bursts: one save 0.6 s after the last key).
+- **Draft from analysis** adds Intensity (follows section energy; builds ramp up, the outro fades out, silent before the
+  sound starts and after it ends), Scenes (a `/dkprp/scene` message naming each new section), Strobe (1 on each drop,
+  0 a bar later) and Pulse (a beat-synced pulse during drops). Generic `/dkprp/...` addresses, all to target A.
+  It replaces nothing; Undo removes the drafted lanes.
+- **Send while previewing** (the switch in the section, and Settings → OSC; off by default): DKPRP sends the track's lanes
+  to the targets that are on while it plays, by the deck's rules (envelopes when they change, at most 50 a second;
+  messages when playback crosses them; seeks and loop wraps fire nothing). The server does it: with the practice engine
+  it reads the engine's own position (`player::playhead`, published every ~15 ms), so tempo changes, the A-B loop and
+  the count-in are followed exactly and nothing depends on the page's 80 ms polling. With the browser player the page
+  reports play, pause, seek and the position once a second (`POST /api/osc/audition`) and the server follows the clock.
+- **Settings → OSC**: targets A to E (address, port, on), the audition switch, and the DECK001 IP address (stored as a
+  bare host, `oscpilot::host_from_address`). The export writes the targets with an address to the card.
+- **Settings → Tablet control**: "Save OSC/PILOT layout…" writes `DECK001.plt` (docs/OSCPILOT.md) with destination A
+  at the DECK001 IP address, port 9000 (blank: a placeholder you change in OSC/PILOT). A save dialog in the window, a
+  download in the browser (`/api/oscpilot/layout`).
+- **Check before exporting** lists "OSC lanes: N written for the deck" per track, and says so when no target is on.
+- API: `GET|PUT /api/tracks/{id}/osc` (`{"lanes": [...]}`, PUT returns `undo`), `POST /api/tracks/{id}/osc/draft`,
+  `POST /api/osc/audition`, `GET|POST /api/oscpilot/layout`; `osc_targets`, `osc_audition` and `osc_deck_address` in
+  `/api/settings`.

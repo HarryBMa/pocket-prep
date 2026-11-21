@@ -6,8 +6,9 @@ deck is doing. The addresses it uses are the deck's control API in docs/OSC.md s
 
 ## Setting it up
 
-1. Get `DECK001.plt` from DKPRP. If DKPRP knows the deck's IP address it is already in the file;
-   otherwise the file says 192.168.1.100.
+1. In DKPRP, Settings → OSC, type the deck's IP address under "DECK001 IP address" and save. Then
+   Settings → Tablet control → "Save OSC/PILOT layout…" saves `DECK001.plt` (in the browser version it
+   downloads). Without an address the file says 192.168.1.100.
 2. Put the tablet and the deck on the same network.
 3. Open the file in OSC/PILOT: go into edit mode (Tab, or swipe down from the top right corner)
    and press OPEN. The free trial can't open project files; you need a licence.

@@ -451,7 +451,7 @@ pub fn deck001_layout_bytes(deck_host: Option<&str>) -> Vec<u8> {
     serde_json::to_vec_pretty(&deck001_layout(deck_host)).expect("JSON values always serialise")
 }
 
-/// The bare host in DKPRP's "Network address" setting, for destination A:
+/// The bare host in DKPRP's "DECK001 IP address" setting (Settings → OSC), for destination A:
 /// `http://192.168.4.1:80/` → `192.168.4.1`, `deck001.local` → `deck001.local`. None when blank.
 pub fn host_from_address(address: &str) -> Option<String> {
     let rest = address.trim();

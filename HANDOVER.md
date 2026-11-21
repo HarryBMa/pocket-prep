@@ -74,6 +74,12 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   signed on the brother's Mac and are not used. Tested: deck_link unit test + the Rust client against the C++
   deck service (pair, upload, staging, install, restart, rollback) on the host; not yet on a real Pi.
 - `jobs.rs`: cpu / gpu / io / deck worker lanes.
+- `osc.rs`: show automation (docs/OSC.md section 1): OSC lanes per track (table `osc_lanes`, one JSON list per track,
+  undo kind `osc_lanes_restore`), the draft from the analysis, audition and a hand-written OSC encoder (i, f, s only).
+  Audition is a server thread, off by default (setting `osc_audition`): it reads the practice engine's position
+  directly (`player::playhead`), or, with the browser player, follows the page's reports. The export writes
+  `POCKETDECK/osc.json` (before `remove_stale`, which keeps only the lane files it names) and `POCKETDECK/osc/<id>.json`.
+  `oscpilot.rs` writes the OSC/PILOT tablet layout (Settings → Tablet control) for the `osc_deck_address` setting.
 
 ## Beat grid: PULSE001 with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)
 - **Why:** the deck reads the grid from the stick's PQTZ instead of analysing a prepared track, so the stick should carry

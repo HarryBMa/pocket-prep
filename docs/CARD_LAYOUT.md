@@ -15,6 +15,9 @@ POCKETDECK/stems.json                             stem file per track (docs/STEM
 POCKETDECK/STEMS/xxxxxxxx.flac                    8-channel stems
 POCKETDECK/analysis/xxxxxxxx.json                 sections, phrases, energy, loudness_lufs, gain_db, key, key_shift, mix_in_ms, mix_out_ms,
                                                   audible_start_ms, audible_end_ms, cue_labels
+POCKETDECK/osc.json                               show automation: OSC targets A-E, and which lane file belongs to
+                                                  which track (docs/OSC.md)
+POCKETDECK/osc/xxxxxxxx.json                      OSC lanes of one track (only tracks that have lanes)
 ```
 
 ## Rule: everything in POCKETDECK/ is optional

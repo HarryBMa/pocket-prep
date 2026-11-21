@@ -7,6 +7,7 @@
 //!   playlists       folders and playlists (a tree via parent_id)
 //!   playlist_tracks which tracks are in which playlist, in order
 //!   history         every edit, so changes can be undone and audited
+//!   osc_lanes       show automation: the OSC lanes of a track, as JSON (src/osc.rs, docs/OSC.md)
 
 use anyhow::Result;
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -55,6 +56,10 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
 CREATE TABLE IF NOT EXISTS history (
   id INTEGER PRIMARY KEY,
   at REAL, action TEXT, detail TEXT, undo TEXT
+);
+CREATE TABLE IF NOT EXISTS osc_lanes (
+  track_id INTEGER PRIMARY KEY REFERENCES tracks(id),
+  lanes TEXT NOT NULL                 -- JSON list of lanes, the format of docs/OSC.md section 1
 );
 CREATE INDEX IF NOT EXISTS cues_track ON cues(track_id);
 CREATE INDEX IF NOT EXISTS pt_playlist ON playlist_tracks(playlist_id, position);
@@ -343,6 +348,15 @@ pub fn undo(history_id: i64) -> Result<bool> {
                               params![tid, q["slot"].as_i64(), q["start_ms"].as_i64(), q["end_ms"].as_i64(),
                                       q["label"].as_str(), q["auto"].as_i64().unwrap_or(0), q["source"].as_str()])?;
                 }
+            }
+            "osc_lanes_restore" => {
+                // The lanes as they were before the change (an empty list: the track had none).
+                let tid = u["track_id"].as_i64().unwrap_or(0);
+                c.execute("DELETE FROM osc_lanes WHERE track_id=?", [tid])?;
+                if u["lanes"].as_array().is_some_and(|l| !l.is_empty()) {
+                    c.execute("INSERT INTO osc_lanes(track_id, lanes) VALUES (?,?)", params![tid, u["lanes"].to_string()])?;
+                }
+                crate::osc::touch();             // a playing preview picks up the restored lanes
             }
             _ => {}
         }

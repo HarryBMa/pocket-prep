@@ -1141,11 +1141,13 @@ async function openTrack(id, play) {
     state.stemPeaks = null;
     player.open(id);
     state.wave = null;
+    osc.trackId = null; osc.lanes = []; osc.sel = { lane: null, item: null };   // the lanes load below
     if (state.focus) buildWaves(); else destroyWaves();      // the waveforms are built when the track is opened full screen
     api(`/api/tracks/${id}/waveform`).then((w) => { if (state.current?.id === id) { state.wave = decodeWave(w); if (state.focus) buildWaves(); } }).catch(() => {});
     if (t.stem_files.length) loadStemPeaks(id);
   } else if (t.stem_files.length && !state.stemPeaks) loadStemPeaks(id);
   if (state.focus) renderDetail();
+  loadOsc(id);
   updatePreviewBar();
   if (play) player.play().catch(() => {});
   renderTracks();
@@ -1345,6 +1347,7 @@ function renderDetail() {
         onclick: (e) => openMenu(e.currentTarget, [...trackMenuItems(t), { icon: "arrow-left", label: "Close track", hint: "Esc", run: closeDetail }]) }, icon("more"))),
     lines.length ? h("div", { class: "tp-lines" }, lines) : null,
     h("section", { "aria-label": "Waveforms", class: "tp-waves" }, waveStack),
+    state.oscOpen ? oscSec : null,                         // show automation lanes, on the waveform's time axis
     sectionChips(t),
     t.sections?.length ? h("div", { class: "phrases", role: "group", "aria-label": "Sections and phrases" }, t.sections.map((s) => h("button", { class: "phrase", style: `flex:${Math.max(1, s.end_ms - s.start_ms)} 1 0`,
         title: `${s.kind} at ${fmtMs(s.start_ms)}${s.bars ? ` · ${s.bars} bars` : ""}`, onclick: () => { player.currentTime = s.start_ms / 1000; } },
@@ -1362,7 +1365,7 @@ function renderDetail() {
         h("button", { class: "tb small", "aria-label": "Save as a loop", title: "Save as a loop (a memory cue with an end: the card carries it as a loop)", onclick: saveLoop }, icon("plus", "ic sm")),
         h("button", { class: "tb small", "aria-label": "Make stems for this section only", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, icon("deck", "ic sm")),
         h("button", { class: "tb small", "aria-label": "Clear the selection", title: "Clear (Esc)", onclick: () => setSel(null) }, icon("x", "ic sm"))) : null,
-      mixPill, gridPill, stemsCtl, practiceButton(),
+      mixPill, gridPill, stemsCtl, practiceButton(), oscButton(),
       h("span", { class: "spacer" }),
       h("span", { class: "zoom", role: "group", "aria-label": "Waveform zoom" },
         h("button", { "aria-label": "Zoom out", title: "Zoom out", onclick: () => zoomWave(0.5) }, "−"),
@@ -1382,6 +1385,7 @@ function renderDetail() {
         h("dt", {}, "Outro starts"), h("dd", {}, fmtMs(ph.outro_start_ms)),
         h("dt", {}, plural(ph.drops.length, "drop")), h("dd", {}, ph.drops.map(fmtMs).join(", ") || "–")) : null) : null);
   syncMarkers();
+  renderOsc();
 }
 
 // Intent: how the track will be used, with what that prepares in the tooltip.
@@ -1971,6 +1975,8 @@ function buildWaves() {
       style: { fontSize: "10px", color: "#b6b6bb", fontFamily: "inherit" } }), WaveSurfer.Minimap.create({ container: overviewBox, height: 26, renderFunction: full, waveColor: "#888888", progressColor: "rgba(0,0,0,0.5)",
       dragToSeek: true, cursorColor: PLAYHEAD, overlayColor: "rgba(255,255,255,.12)" })] });
   state.ws.on("ready", syncMarkers);
+  // The OSC lanes follow the waveform's scroll and zoom.
+  for (const ev of ["ready", "scroll", "zoom", "redraw"]) state.ws.on(ev, () => drawOsc());
   state.ws.on("dblclick", (rx) => nextHotCueAt(rx * w.duration));
   // Drag on the full mix selects that section, its ends on bar lines (a click still seeks).
   state.ws.once("ready", () => state.regions.enableDragSelection({ color: withAlpha(cssVar("--accent") || "#f0574c", 0.22), drag: false, resize: false }));
@@ -2053,6 +2059,515 @@ function syncMarkers() {
     mark(reg, { start: t[k] / 1000, color: own ? "#f2f2f2" : "rgba(242,242,242,0.6)", content: label, drag: false, resize: false });
   }
 }
+
+// ── Show automation: OSC lanes (src/osc.rs, docs/OSC.md) ────────────────────
+// A track can carry OSC lanes that drive lights or visuals: envelopes (a value that moves with the music, drawn as a line)
+// and message lanes (one-off messages such as a scene change on the drop, drawn as markers). They sit under the waveforms
+// in a box with the same grid, so they share the waveform's time axis, zoom and scroll. Double-click a lane to add, drag
+// to move (snapped to the beat grid; hold Shift to place freely), right-click to delete; every finished edit is saved
+// with an Undo. The export writes the lanes to the card and DECK001 sends them while the track plays; "Send while
+// previewing" sends them from here, by the same rules (the server does it, following the practice player).
+const OSC_TARGETS = ["A", "B", "C", "D", "E"];
+const osc = { trackId: null, lanes: [], sel: { lane: null, item: null }, rows: [], drag: null, saveT: null, saving: 0, lastReport: 0, ticking: false };
+try { state.oscOpen = localStorage.getItem("oscOpen") === "1"; } catch {}
+const oscSec = h("section", { class: "tp-osc", "aria-label": "Show automation (OSC lanes)" });
+const oscStack = h("div", { class: "ostack" });
+const oscProps = h("div", { class: "osc-props" });
+const isEnv = (l) => l.kind === "envelope";
+const laneItems = (l) => (isEnv(l) ? l.points : l.messages);
+// An envelope value as sent: min + v × (max − min), a whole number for "int" lanes.
+const envValue = (l, v) => { const x = l.min + v * (l.max - l.min); return l.type === "int" ? Math.round(x) : Math.round(x * 1000) / 1000; };
+// Message values as typed: numbers, or text ("quotes" keep spaces). A whole number goes out as an int, others as a float.
+function parseArgs(text) {
+  return [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] != null ? m[1] : /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(m[2]) ? Number(m[2]) : m[2]));
+}
+const fmtArgs = (args) => args.map((a) => (typeof a === "string" ? (/\s|^$|^[-+.\d]/.test(a) ? `"${a}"` : a) : String(a))).join(" ");
+const msgLabel = (m) => { const s = `${m.address.split("/").filter(Boolean).pop() || m.address}${m.args.length ? " " + fmtArgs(m.args) : ""}`; return s.length > 24 ? s.slice(0, 23) + "…" : s; };
+// The normalised value of an envelope at `t` ms, the same rules as the deck (osc.rs Envelope::level_at).
+function levelAt(l, t) {
+  const p = l.points;
+  if (!p.length) return 0.5;
+  const i = p.findIndex((x) => x.t_ms > t);
+  if (i === 0) return p[0].v;
+  if (i < 0) return p[p.length - 1].v;
+  const a = p[i - 1], b = p[i];
+  return a.curve === "step" ? a.v : a.v + ((b.v - a.v) * (t - a.t_ms)) / (b.t_ms - a.t_ms);
+}
+// Snap a time to the nearest beat of the (nudged) grid, unless `free` (Shift held). Whole ms, within the track.
+function snapMs(ms, free) {
+  const g = effectiveGrid(state.current), dur = (state.current?.duration || 0) * 1000;
+  const t = !free && g?.period_ms > 0 ? g.first_beat_ms + Math.round((ms - g.first_beat_ms) / g.period_ms) * g.period_ms : ms;
+  return Math.round(Math.max(0, dur ? Math.min(dur, t) : t));
+}
+// Sort a lane's points or messages by time (as the server stores them); returns the new index of `keep`.
+function sortLane(l, keep) {
+  const items = laneItems(l);
+  items.sort((a, b) => a.t_ms - b.t_ms);         // stable, like the server's sort
+  return keep ? items.indexOf(keep) : null;
+}
+// The part of the track the main waveform shows (it scrolls and zooms; the lanes follow it), in seconds.
+function oscView() {
+  const dur = state.wave?.duration || state.current?.duration || 0, ws = state.ws;
+  if (ws && dur) {
+    try {
+      const total = ws.getWrapper().clientWidth, shown = ws.getWidth();
+      if (total > 0 && shown > 0) { const s = (ws.getScroll() / total) * dur; return { start: s, end: s + (shown / total) * dur }; }
+    } catch {}
+  }
+  return { start: 0, end: Math.max(1, dur) };
+}
+
+async function loadOsc(id) {
+  if (osc.drag || osc.saveT || osc.saving) return;    // an edit is under way; its save brings the lanes back
+  try {
+    const r = await api(`/api/tracks/${id}/osc`);
+    if (state.current?.id !== id || osc.drag || osc.saveT || osc.saving) return;
+    const fresh = osc.trackId !== id;
+    if (!fresh && JSON.stringify(r.lanes) === JSON.stringify(osc.lanes)) return;
+    osc.trackId = id; osc.lanes = r.lanes;
+    if (fresh || osc.sel.lane == null || osc.sel.lane >= osc.lanes.length) osc.sel = { lane: osc.lanes.length ? 0 : null, item: null };
+    else if (osc.sel.item != null && osc.sel.item >= laneItems(osc.lanes[osc.sel.lane]).length) osc.sel.item = null;
+    if (state.focus) renderDetail();                  // the tool button shows the count; the section the lanes
+  } catch (e) { fail(e); }
+}
+// Save the whole list (one undo per save). Keyboard bursts use saveLanesSoon: one save 0.6 s after the last key.
+async function saveLanes(message) {
+  clearTimeout(osc.saveT); osc.saveT = null;
+  const id = osc.trackId;
+  if (id == null) return;
+  osc.saving++;
+  try {
+    const r = await api(`/api/tracks/${id}/osc`, { method: "PUT", body: { lanes: osc.lanes } });
+    toast(message, r.undo);
+    // The server's copy is the checked one (names filled in, values in range); take it unless an edit started meanwhile.
+    if (osc.trackId === id && !osc.drag && !osc.saveT) osc.lanes = r.lanes;
+  } catch (e) {
+    fail(e);
+    osc.saving--;
+    osc.trackId = null; loadOsc(id);                 // back to what is saved
+    return;
+  }
+  osc.saving--;
+  if (osc.trackId !== id) return;
+  if (osc.drag) drawOsc();                           // don't swap the canvases under a drag
+  else { buildOscRows(); renderOscProps(); drawOsc(); }
+}
+function saveLanesSoon(message) { clearTimeout(osc.saveT); osc.saveT = setTimeout(() => saveLanes(message), 600); }
+
+// The tool-row button that opens and closes the section (remembered on this computer).
+function oscButton() {
+  const n = osc.trackId === state.current?.id ? osc.lanes.length : 0;
+  return h("button", { class: "tb", "aria-pressed": String(!!state.oscOpen), "aria-label": `Show automation: OSC lanes${n ? ` (${n})` : ""}`,
+                       title: `Show automation: OSC lanes for lights and visuals${n ? ` (${plural(n, "lane")})` : ""}`,
+                       onclick: () => { state.oscOpen = !state.oscOpen; try { localStorage.setItem("oscOpen", state.oscOpen ? "1" : "0"); } catch {} renderDetail(); } },
+    icon("zap"), n ? h("span", { class: "tb-count" }, String(n)) : null);
+}
+function renderOsc() {
+  const t = state.current;
+  if (!t || !state.oscOpen) { osc.rows = []; return; }
+  const on = !!state.settings?.osc_audition, loaded = osc.trackId === t.id;
+  const live = (state.settings?.osc_targets || []).filter((x) => x.enabled && x.host);
+  fill(oscSec,
+    h("div", { class: "osc-head" },
+      secH("Show automation"),
+      loaded ? h("button", { class: "ghost small", disabled: !t.analysed_at, onclick: draftOsc,
+                             title: t.analysed_at ? "Adds Intensity, Scenes, Strobe and Pulse lanes worked out from the sections, drops and beat grid. Nothing is replaced; Undo removes them." : "Analyse the track first" }, "Draft from analysis") : null,
+      loaded ? h("button", { class: "ghost small", onclick: () => addLane("envelope"), title: "A value that moves with the music, for example light intensity" }, "+ Envelope") : null,
+      loaded ? h("button", { class: "ghost small", onclick: () => addLane("message"), title: "One-off messages at set times, for example a scene change on the drop" }, "+ Messages") : null,
+      h("span", { class: "spacer" }),
+      h("button", { class: "ghost small", "aria-pressed": String(on), onclick: () => setAudition(!on),
+                    title: "Send this track's lanes to the OSC targets while it plays here, as DECK001 will" }, on ? "Sending while previewing" : "Send while previewing")),
+    on && !live.length ? h("div", { class: "warn-line" }, h("span", {}, "No OSC target is switched on, so nothing is sent. Set one up in Settings → OSC.")) : null,
+    loaded && !osc.lanes.length ? h("div", { class: "muted osc-hint" }, "No lanes. Draft them from the analysis, or add an envelope or a message lane. The export writes them to the card and DECK001 sends them while the track plays.") : null,
+    loaded && osc.lanes.length ? oscStack : null,
+    loaded && osc.lanes.length ? oscProps : null);
+  buildOscRows(); renderOscProps(); drawOsc();
+}
+
+// One row per lane: a dot (click to choose the lane, as the waveform's lanes) and a canvas on the waveform's time axis.
+function buildOscRows() {
+  const focused = osc.rows.findIndex((r) => r.cv === document.activeElement);
+  osc.rows = osc.lanes.map((l, i) => {
+    const env = isEnv(l);
+    const label = h("button", { class: "olabel" + (i === osc.sel.lane ? " active" : "") + (l.muted ? " off" : ""), type: "button",
+                                "aria-label": `Choose lane ${l.name}`, title: `${l.name}${l.muted ? " (muted)" : ""}: ${env ? l.address : plural(l.messages.length, "message")}`,
+                                onclick: () => selectOsc(i, null) }, h("i"));
+    const cv = h("canvas", { class: "olane " + (env ? "env" : "msg"), tabindex: "0", role: "img",
+      "aria-label": `${l.name}, ${env ? `envelope, ${plural(l.points.length, "point")}` : plural(l.messages.length, "message")}. Left and Right choose ${env ? "a point" : "a message"}, Alt+Left and Alt+Right move it a beat (with Shift 10 ms), ${env ? "Up and Down change its value, " : ""}Insert adds one at the playhead, Delete removes it, Enter jumps to it, Page Up and Page Down go to the other lanes.` });
+    cv.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const hit = oscHit(i, e);
+      selectOsc(i, hit.item);
+      if (hit.item == null) return;
+      e.preventDefault(); cv.focus({ preventScroll: true });
+      cv.setPointerCapture(e.pointerId);
+      osc.drag = { lane: i, it: laneItems(osc.lanes[i])[hit.item], x0: e.clientX, y0: e.clientY, moved: false };
+    });
+    cv.addEventListener("pointermove", (e) => {
+      const d = osc.drag;
+      if (!d || d.lane !== i) { cv.style.cursor = oscHit(i, e).item != null ? "grab" : ""; return; }
+      if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 3) return;      // a click, not a drag
+      d.moved = true;
+      const p = oscPoint(i, e), l = osc.lanes[i];
+      d.it.t_ms = snapMs(p.ms, e.shiftKey);
+      if (isEnv(l)) d.it.v = Math.round(p.v * 1000) / 1000;
+      osc.sel.item = sortLane(l, d.it);
+      drawOsc();
+    });
+    const end = () => {
+      const d = osc.drag;
+      osc.drag = null;
+      if (d?.moved) { renderOscProps(); saveLanes(env ? "Point moved" : "Message moved"); }
+    };
+    cv.addEventListener("pointerup", end);
+    cv.addEventListener("pointercancel", end);
+    cv.addEventListener("dblclick", (e) => {
+      const hit = oscHit(i, e);
+      if (hit.item != null) player.currentTime = laneItems(osc.lanes[i])[hit.item].t_ms / 1000;
+      else addOscItem(i, hit.ms, hit.v, e.shiftKey);
+    });
+    cv.addEventListener("contextmenu", (e) => { e.preventDefault(); const hit = oscHit(i, e); if (hit.item != null) deleteOscItem(i, hit.item); });
+    cv.addEventListener("keydown", (e) => oscKey(i, e));
+    // The lane's name over it, like the waveform lanes' names.
+    return { label, cv, box: h("div", { class: "owrap" }, cv, h("span", { class: "lane-tip" }, `${l.name}${l.muted ? " · muted" : ""}`)) };
+  });
+  fill(oscStack, osc.rows.flatMap((r) => [r.label, r.box]));
+  if (focused >= 0) osc.rows[Math.min(focused, osc.rows.length - 1)]?.cv.focus({ preventScroll: true });
+}
+
+// Pointer position in a lane: time (ms) and normalised value, plus the mapping back to pixels (CSS px).
+function oscPoint(i, e) {
+  const r = osc.rows[i].cv.getBoundingClientRect(), v = oscView(), span = Math.max(1e-6, v.end - v.start), pad = 4;
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  return { x, y, ms: (v.start + (x / r.width) * span) * 1000, v: Math.max(0, Math.min(1, 1 - (y - pad) / (r.height - 2 * pad))),
+           X: (ms) => ((ms / 1000 - v.start) / span) * r.width, Y: (val) => r.height - pad - val * (r.height - 2 * pad) };
+}
+// The point or message under the pointer (within 8 px), if any.
+function oscHit(i, e) {
+  const l = osc.lanes[i], p = oscPoint(i, e);
+  let item = null, best = 8;
+  laneItems(l).forEach((it, k) => {
+    const dx = p.X(it.t_ms) - p.x;
+    if (Math.abs(dx) > best) return;
+    const d = isEnv(l) ? Math.hypot(dx, p.Y(it.v) - p.y) : Math.abs(dx);
+    if (d < best) { best = d; item = k; }
+  });
+  return { ...p, item };
+}
+
+function selectOsc(lane, item) {
+  const changed = lane !== osc.sel.lane || item !== osc.sel.item;
+  osc.sel = { lane, item };
+  osc.rows.forEach((r, k) => r.label.classList.toggle("active", k === lane));
+  if (changed) renderOscProps();
+  drawOsc();
+}
+function addOscItem(i, ms, v, free) {
+  const l = osc.lanes[i], t_ms = snapMs(ms, free), items = laneItems(l);
+  // A new message repeats the one before it (address and values), so a run of cues is quick to place.
+  const prev = [...items].reverse().find((x) => x.t_ms <= t_ms) || items[0];
+  const it = isEnv(l) ? { t_ms, v: Math.round(v * 1000) / 1000, curve: prev?.curve || "linear" }
+                      : { t_ms, address: prev?.address || "/dkprp/cue", args: prev ? [...prev.args] : [] };
+  items.push(it);
+  selectOsc(i, sortLane(l, it));
+  saveLanes(`${isEnv(l) ? "Point" : "Message"} added at ${fmtClock(t_ms / 1000)}`);
+}
+function deleteOscItem(i, k) {
+  const l = osc.lanes[i];
+  laneItems(l).splice(k, 1);
+  selectOsc(i, null);
+  saveLanes(isEnv(l) ? "Point deleted" : "Message deleted");
+}
+function addLane(kind) {
+  const n = osc.lanes.filter((l) => l.kind === kind).length + 1;
+  osc.lanes.push(kind === "envelope"
+    ? { kind, name: `Envelope ${n}`, address: `/dkprp/envelope/${n}`, type: "float", min: 0, max: 1, targets: ["A"], muted: false, points: [] }
+    : { kind, name: `Messages ${n}`, targets: ["A"], muted: false, messages: [] });
+  osc.sel = { lane: osc.lanes.length - 1, item: null };
+  if (osc.lanes.length === 1) renderOsc();          // the lanes box appears with the first lane
+  saveLanes(kind === "envelope" ? "Envelope lane added" : "Message lane added");
+}
+function removeLane(i) {
+  const [l] = osc.lanes.splice(i, 1);
+  osc.sel = { lane: osc.lanes.length ? Math.min(i, osc.lanes.length - 1) : null, item: null };
+  saveLanes(`Lane “${l.name}” deleted`).then(() => { if (!osc.lanes.length) renderDetail(); });
+}
+async function draftOsc() {
+  const id = state.current?.id;
+  try {
+    const r = await api(`/api/tracks/${id}/osc/draft`, { body: {} });
+    if (state.current?.id !== id) return;
+    osc.trackId = id; osc.lanes = r.lanes;
+    osc.sel = { lane: r.lanes.length - r.added, item: null };
+    toast(`${plural(r.added, "lane")} drafted from the analysis`, r.undo);
+    renderDetail();
+  } catch (e) { fail(e); }
+}
+
+// Keys on a focused lane (see the lane's aria-label). Handled keys stop here, so Delete and Backspace never reach the
+// track list or close the track.
+function oscKey(i, e) {
+  const l = osc.lanes[i], items = laneItems(l), k = osc.sel.lane === i ? osc.sel.item : null, now = player.currentTime * 1000;
+  const done = () => { e.preventDefault(); e.stopPropagation(); };
+  if (e.key === "Delete" || e.key === "Backspace") { done(); if (k != null) deleteOscItem(i, k); return; }
+  if (e.key === "Insert" || e.key === "+" || e.key === "=") { done(); addOscItem(i, now, isEnv(l) ? levelAt(l, now) : 0, e.shiftKey); return; }
+  if (e.key === "Enter" && k != null) { done(); player.currentTime = items[k].t_ms / 1000; return; }
+  if (e.key === "Home" || e.key === "End") { done(); if (items.length) selectOsc(i, e.key === "Home" ? 0 : items.length - 1); return; }
+  if (e.key === "PageUp" || e.key === "PageDown") {
+    done();
+    const n = i + (e.key === "PageDown" ? 1 : -1);
+    if (osc.rows[n]) { selectOsc(n, null); osc.rows[n].cv.focus(); }
+    return;
+  }
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.altKey) {
+    done();
+    if (!items.length) return;
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    // Nothing chosen yet: start from the playhead.
+    let n = k != null ? k + dir : dir > 0 ? items.findIndex((x) => x.t_ms >= now) : items.findLastIndex((x) => x.t_ms <= now);
+    if (n < 0 && k == null) n = dir > 0 ? items.length - 1 : 0;
+    selectOsc(i, Math.max(0, Math.min(items.length - 1, n)));
+    return;
+  }
+  if (k == null) return;
+  const it = items[k];
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.altKey) {
+    done();
+    const dir = e.key === "ArrowRight" ? 1 : -1, beat = effectiveGrid(state.current)?.period_ms || 500;
+    it.t_ms = e.shiftKey ? Math.max(0, Math.round(it.t_ms + dir * 10)) : snapMs(it.t_ms + dir * beat, false);
+    osc.sel.item = sortLane(l, it);
+    renderOscProps(); drawOsc();
+    saveLanesSoon(isEnv(l) ? "Point moved" : "Message moved");
+  } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && isEnv(l)) {
+    done();
+    it.v = Math.round(Math.max(0, Math.min(1, it.v + (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 0.01 : 0.05))) * 1000) / 1000;
+    renderOscProps(); drawOsc();
+    saveLanesSoon("Point value changed");
+  }
+}
+
+// The chosen lane's settings, and the chosen point or message.
+function renderOscProps() {
+  const i = osc.sel.lane, l = osc.lanes[i];
+  const focusKey = oscProps.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  if (!l) { oscProps.replaceChildren(); return; }
+  const env = isEnv(l), items = laneItems(l), k = osc.sel.item, it = k != null ? items[k] : null;
+  const edit = (fn, message) => { fn(); saveLanes(message); };
+  const num = (s) => (String(s).trim() === "" || !Number.isFinite(+s) ? null : +s);
+  const field = (key, label, value, set, attrs = {}) => {
+    const el = h("input", { value: value ?? "", "data-k": key, spellcheck: "false", ...attrs });
+    el.addEventListener("change", () => set(el.value));
+    return h("label", {}, label, el);
+  };
+  const choice = (key, label, value, options, set) => {
+    const el = h("select", { "data-k": key }, options.map(([v, text]) => h("option", { value: v, selected: v === value }, text)));
+    el.addEventListener("change", () => set(el.value));
+    return h("label", {}, label, el);
+  };
+  const timeField = (what) => field("t", "Time (s)", (it.t_ms / 1000).toFixed(3), (s) => {
+    const n = num(s);
+    if (n == null || n < 0) return renderOscProps();
+    edit(() => { it.t_ms = Math.round(n * 1000); osc.sel.item = sortLane(l, it); }, `${what} moved`);
+  }, { type: "number", step: "0.001", min: "0" });
+  const itemButtons = (what) => h("div", { class: "osc-btns" },
+    h("button", { class: "ghost small", "data-k": "jump", onclick: () => { player.currentTime = it.t_ms / 1000; } }, "Jump to it"),
+    h("button", { class: "ghost small", "data-k": "del", onclick: () => deleteOscItem(i, k) }, `Delete ${what}`));
+  let itemBox;
+  if (it && env) {
+    itemBox = h("div", { class: "osc-item" }, h("div", { class: "osc-item-h" }, `Point ${k + 1} of ${items.length}`),
+      h("div", { class: "fields osc-fields" }, timeField("Point"),
+        field("v", `Value (${l.min} to ${l.max})`, envValue(l, it.v), (s) => {
+          const n = num(s);
+          if (n == null) return renderOscProps();
+          edit(() => { it.v = l.max === l.min ? 0 : Math.max(0, Math.min(1, (n - l.min) / (l.max - l.min))); }, "Point value changed");
+        }, { type: "number", step: "any" }),
+        choice("c", "To the next point", it.curve, [["linear", "Slide (linear)"], ["step", "Hold (step)"]], (c) => edit(() => { it.curve = c; }, "Point curve changed"))),
+      itemButtons("point"));
+  } else if (it) {
+    itemBox = h("div", { class: "osc-item" }, h("div", { class: "osc-item-h" }, `Message ${k + 1} of ${items.length}`),
+      h("div", { class: "fields osc-fields" }, timeField("Message"),
+        field("ma", "OSC address", it.address, (s) => edit(() => { it.address = s.trim(); }, "Message address changed")),
+        field("args", "Values", fmtArgs(it.args), (s) => edit(() => { it.args = parseArgs(s); }, "Message values changed"),
+              { placeholder: "e.g. 1 0.5 \"drop\"", title: "Numbers or text, separated by spaces. A whole number is sent as an int, other numbers as a float, text as a string; quotes keep spaces." })),
+      itemButtons("message"));
+  } else {
+    itemBox = h("div", { class: "muted osc-hint" }, env
+      ? "Double-click the lane to add a point. Drag a point to move it: it snaps to the beat, hold Shift to place it freely. Right-click deletes."
+      : "Double-click the lane to add a message; it copies the one before it. Drag to move (snaps to the beat, Shift places freely). Right-click deletes.");
+  }
+  const targetTitle = (n) => {
+    const t = (state.settings?.osc_targets || []).find((x) => x.name === n);
+    return t?.host ? `${n}: ${t.host}:${t.port}${t.enabled ? "" : " (switched off in Settings → OSC)"}` : `${n}: not set up (Settings → OSC)`;
+  };
+  fill(oscProps,
+    h("div", { class: "osc-lane-h" }, h("b", {}, l.name), h("span", { class: "muted" }, env ? "Envelope" : "Messages"), h("span", { class: "spacer" }),
+      h("button", { class: "ghost small", "data-k": "mute", "aria-pressed": String(!!l.muted), title: "A muted lane sends nothing (here or on the deck)",
+                    onclick: () => edit(() => { l.muted = !l.muted; }, l.muted ? "Lane muted" : "Lane unmuted") }, l.muted ? "Muted" : "Mute"),
+      h("button", { class: "danger small", "data-k": "dellane", onclick: () => removeLane(i) }, "Delete lane")),
+    h("div", { class: "fields osc-fields" },
+      field("name", "Name", l.name, (s) => edit(() => { l.name = s.trim(); }, "Lane renamed")),
+      env ? field("addr", "OSC address", l.address, (s) => edit(() => { l.address = s.trim(); }, "Lane address changed"), { title: "Starts with /, no spaces" }) : null,
+      env ? choice("type", "Sends", l.type, [["float", "Decimal (f)"], ["int", "Whole number (i)"]], (s) => edit(() => { l.type = s; }, "Value type changed")) : null,
+      env ? field("min", "Lowest", l.min, (s) => { const n = num(s); n == null ? renderOscProps() : edit(() => { l.min = n; }, "Lowest value changed"); }, { type: "number", step: "any" }) : null,
+      env ? field("max", "Highest", l.max, (s) => { const n = num(s); n == null ? renderOscProps() : edit(() => { l.max = n; }, "Highest value changed"); }, { type: "number", step: "any" }) : null),
+    h("div", { class: "osc-row" }, h("span", { class: "muted" }, "Send to"),
+      h("span", { class: "seg", role: "group", "aria-label": "Targets" }, OSC_TARGETS.map((n) => h("button", { type: "button", "data-k": `tg${n}`, "aria-pressed": String(l.targets.includes(n)), title: targetTitle(n),
+        onclick: () => edit(() => { l.targets = l.targets.includes(n) ? l.targets.filter((x) => x !== n) : [...l.targets, n].sort(); }, `Target ${n} ${l.targets.includes(n) ? "removed" : "added"}`) }, n))),
+      l.targets.length ? null : h("span", { class: "warn-line" }, h("span", {}, "No target: this lane sends nothing"))),
+    itemBox);
+  if (focusKey) oscProps.querySelector(`[data-k="${focusKey}"]`)?.focus();
+}
+
+// Lanes on the waveform's time axis: bar lines as a guide for the snapping, the envelope as a line (filled under it),
+// messages as markers with their address, and the playhead. The box is always dark, like the waveforms.
+function drawOsc() {
+  if (!osc.rows.length || !state.current) return;
+  const v = oscView(), span = Math.max(1e-6, v.end - v.start), dpr = devicePixelRatio || 1;
+  const g = effectiveGrid(state.current), accent = cssVar("--accent") || "#f0574c";
+  osc.rows.forEach(({ cv }, i) => {
+    const l = osc.lanes[i];
+    const W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+    if (!l || !W || !H) return;
+    if (cv.width !== W) cv.width = W;
+    if (cv.height !== H) cv.height = H;
+    const ctx = cv.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    const X = (ms) => ((ms / 1000 - v.start) / span) * W;
+    if (g?.period_ms > 0) {
+      const bar = g.period_ms * bpb(g), first = g.first_beat_ms + g.downbeat_index * g.period_ms;
+      if ((bar / 1000 / span) * W > 6 * dpr) {
+        ctx.fillStyle = "rgba(242,242,242,0.10)";
+        for (let k = Math.floor((v.start * 1000 - first) / bar); first + k * bar <= v.end * 1000; k++) {
+          const x = X(first + k * bar);
+          if (x >= 0) ctx.fillRect(Math.round(x), 0, dpr, H);
+        }
+      }
+    }
+    const chosen = i === osc.sel.lane, col = chosen ? accent : "#d6d6da", sel = chosen ? osc.sel.item : null;
+    ctx.globalAlpha = l.muted ? 0.35 : 1;
+    const items = laneItems(l);
+    if (isEnv(l) && items.length) {
+      const pad = 4 * dpr, Y = (val) => H - pad - val * (H - 2 * pad);
+      const line = new Path2D();
+      line.moveTo(Math.min(0, X(items[0].t_ms)), Y(items[0].v));
+      items.forEach((p, k) => {
+        if (k > 0 && items[k - 1].curve === "step") line.lineTo(X(p.t_ms), Y(items[k - 1].v));
+        line.lineTo(X(p.t_ms), Y(p.v));
+      });
+      line.lineTo(Math.max(W, X(items[items.length - 1].t_ms)), Y(items[items.length - 1].v));
+      const area = new Path2D(line);
+      area.lineTo(W, H); area.lineTo(0, H); area.closePath();
+      ctx.fillStyle = withAlpha(chosen ? accent : "#d6d6da", 0.14);
+      ctx.fill(area);
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5 * dpr; ctx.lineJoin = "round";
+      ctx.stroke(line);
+      // Handles, unless they would sit on top of each other (a pulse at low zoom); the chosen one always.
+      const visible = items.filter((p) => { const x = X(p.t_ms); return x >= -6 && x <= W + 6; }).length;
+      const dense = visible > W / (8 * dpr);
+      items.forEach((p, k) => {
+        const x = X(p.t_ms);
+        if (x < -6 || x > W + 6 || (dense && k !== sel)) return;
+        ctx.beginPath(); ctx.arc(x, Y(p.v), (k === sel ? 4.5 : 3) * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = k === sel ? accent : "#0b0b0d"; ctx.fill();
+        ctx.strokeStyle = k === sel ? "#f2f2f2" : col; ctx.lineWidth = 1.5 * dpr; ctx.stroke();
+      });
+    } else if (!isEnv(l)) {
+      ctx.font = `600 ${10 * dpr}px ${cssVar("--f-text") || "sans-serif"}`;
+      ctx.textBaseline = "middle";
+      let free = -Infinity;                         // labels only where they don't overlap the previous one
+      items.forEach((m, k) => {
+        const x = X(m.t_ms);
+        if (x < -2 || x > W) return;
+        ctx.fillStyle = k === sel ? accent : col;
+        ctx.fillRect(Math.round(x) - (k === sel ? dpr : 0), 0, (k === sel ? 3 : 2) * dpr, H);
+        if (x >= free || k === sel) {
+          const text = msgLabel(m);
+          ctx.fillText(text, x + 4 * dpr, H / 2);
+          free = x + ctx.measureText(text).width + 10 * dpr;
+        }
+      });
+    }
+    ctx.globalAlpha = 1;
+    const px = X(player.currentTime * 1000);
+    if (px >= 0 && px <= W) { ctx.fillStyle = PLAYHEAD; ctx.fillRect(Math.round(px) - dpr, 0, 2 * dpr, H); }
+  });
+}
+
+// Audition. With the practice engine the server follows the player by itself (osc.rs reads its position). When the
+// page's own <audio> plays (no output device, or "Browser player" in Settings), the page reports it: on play, pause and
+// seek and once a second; the server follows the clock in between. Only while "Send while previewing" is on.
+function oscReport(seek = false, playing = !player.audio.paused && !player.audio.ended) {
+  if (player.engine || !state.settings?.osc_audition || !state.current) return;
+  osc.lastReport = performance.now();
+  api("/api/osc/audition", { body: { track_id: state.current.id, position_ms: player.audio.currentTime * 1000, playing,
+                                     rate: player.audio.playbackRate, seek } }).catch(() => {});
+}
+async function setAudition(on) {
+  try {
+    state.settings = await api("/api/settings", { method: "PUT", body: { osc_audition: on } });
+    toast(on ? "Lanes are sent to the OSC targets while the track plays here" : "Audition off: DKPRP sends nothing");
+    if (state.focus) renderDetail();
+    renderOscSettings();
+    oscReport(true);
+  } catch (e) { fail(e); }
+}
+// The lanes' playhead moves every frame while playing (the waveform's does too).
+function oscTick() {
+  if (osc.ticking) return;
+  osc.ticking = true;
+  const frame = () => { drawOsc(); if (!player.paused && osc.rows.length) requestAnimationFrame(frame); else osc.ticking = false; };
+  requestAnimationFrame(frame);
+}
+player.addEventListener("play", oscTick);
+player.addEventListener("pause", () => drawOsc());
+player.addEventListener("timeupdate", () => { if (player.paused) drawOsc(); });     // a seek while paused
+{
+  const a = player.audio;
+  a.addEventListener("play", () => oscReport());
+  a.addEventListener("playing", () => oscReport());
+  for (const ev of ["pause", "waiting", "ended", "emptied"]) a.addEventListener(ev, () => oscReport(false, false));
+  a.addEventListener("seeked", () => oscReport(true));
+  a.addEventListener("ratechange", () => oscReport());
+  a.addEventListener("timeupdate", () => { if (!a.paused && performance.now() - osc.lastReport > 1000) oscReport(); });
+}
+addEventListener("resize", () => drawOsc());
+
+// Settings → OSC: targets A-E (address, port, on), the audition switch and DECK001's IP address for the tablet layout.
+function renderOscSettings() {
+  const box = $("#oscTargets");
+  if (!box) return;
+  const s = state.settings || {};
+  $("#oscAudition").checked = !!s.osc_audition;
+  $("#oscDeckAddress").value = s.osc_deck_address || "";
+  fill(box, h("div", { class: "osc-tr osc-th", "aria-hidden": "true" }, h("span", {}, ""), h("span", {}, "Address"), h("span", {}, "Port"), h("span", {}, "")),
+    (s.osc_targets || []).map((t) => h("div", { class: "osc-tr", "data-name": t.name },
+      h("b", {}, t.name),
+      h("input", { class: "host", value: t.host, placeholder: "e.g. 192.168.1.50", spellcheck: "false", "aria-label": `Target ${t.name}: IP address or computer name` }),
+      h("input", { class: "port", type: "number", min: "1", max: "65535", value: t.port, "aria-label": `Target ${t.name}: port` }),
+      h("label", { class: "check osc-on" }, h("input", { type: "checkbox", class: "on", checked: !!t.enabled, "aria-label": `Target ${t.name} on` }), "On"))));
+}
+$("#oscSave")?.addEventListener("click", async () => {
+  const targets = $$("#oscTargets .osc-tr[data-name]").map((r) => ({ name: r.dataset.name, host: $(".host", r).value.trim(), port: +$(".port", r).value, enabled: $(".on", r).checked }));
+  try {
+    state.settings = await api("/api/settings", { method: "PUT", body: { osc_targets: targets, osc_audition: $("#oscAudition").checked,
+                                                                         osc_deck_address: $("#oscDeckAddress").value.trim() } });
+    renderOscSettings();
+    toast("OSC settings saved");
+    if (state.focus) renderDetail();
+    oscReport(true);
+  } catch (e) { fail(e); }
+});
+// Settings → Tablet control: the OSC/PILOT layout for DECK001 (src/oscpilot.rs). The desktop app asks where to save it;
+// in a browser there is no save dialog, so the browser downloads it.
+$("#oscPilotSave")?.addEventListener("click", async () => {
+  try {
+    const r = await api("/api/oscpilot/layout", { body: {} });
+    if (r.unavailable) {
+      h("a", { href: "/api/oscpilot/layout", download: "DECK001.plt" }).click();
+      toast("OSC/PILOT layout downloaded: open DECK001.plt in OSC/PILOT");
+    } else if (r.saved) toast(`Saved ${r.saved}. Open it in OSC/PILOT`);
+  } catch (e) { fail(e); }
+});
 
 // Settings: waveform theme and style, with a preview drawn the same way as the real waveform.
 function drawWavePreview() {
@@ -2457,6 +2972,7 @@ async function loadSettings() {
     if (!el) continue;
     if (el.type === "checkbox") el.checked = !!v; else el.value = v;
   }
+  renderOscSettings();
   state.system = await api("/api/system");
   await loadModels();
   const hist = await api("/api/history");

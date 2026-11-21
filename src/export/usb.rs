@@ -14,6 +14,8 @@
 //!   POCKETDECK/STEMS/xxxxxxxx.flac         8-channel FLAC stems: drums, bass, other, vocals
 //!   POCKETDECK/analysis/xxxxxxxx.json      phrases, energy, key (for autopilot), key_shift
 //!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
+//!   POCKETDECK/osc.json                    show automation: OSC targets, and which lane file belongs to which track
+//!   POCKETDECK/osc/xxxxxxxx.json           OSC lanes of one track (docs/OSC.md; only tracks that have lanes)
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
@@ -219,6 +221,8 @@ pub fn low_bitrate(t: &Row) -> Option<u64> {
 fn clock(ms: f64) -> String { let s = (ms / 1000.0).round() as i64; format!("{}:{:02}", s / 60, s % 60) }
 
 fn details(tracks: &[Row], include_stems: bool) -> Vec<Value> {
+    // Show automation is only heard if a target is switched on; said once per track that has lanes.
+    let osc_target_on = crate::osc::card_targets().iter().any(|t| t["enabled"] == json!(true));
     tracks.iter().map(|t| {
         let tid = t["id"].as_i64().unwrap_or(0);
         let original = PathBuf::from(t["path"].as_str().unwrap_or(""));
@@ -261,6 +265,11 @@ fn details(tracks: &[Row], include_stems: bool) -> Vec<Value> {
         }
         if let (Some(i), Some(o)) = (t["mix_in_ms"].as_f64(), t["mix_out_ms"].as_f64()) {
             notes.push(format!("Mix in at {}, out at {} (your points)", clock(i), clock(o)));
+        }
+        let lanes = crate::osc::lanes(tid).map(|l| l.len()).unwrap_or(0);
+        if lanes > 0 {
+            notes.push(format!("OSC lanes: {lanes} written for the deck{}",
+                               if osc_target_on { "" } else { ", but no OSC target is switched on in Settings → OSC, so the deck sends them nowhere" }));
         }
         json!({"id": tid, "title": t["title"], "artist": t["artist"], "skipped": skipped,
                "bytes": std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0), "notes": notes})
@@ -437,6 +446,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let mut written: Vec<Written> = vec![];
     // Tracks skipped because their file is missing: their copy from an earlier export stays (remove_stale).
     let mut kept: Vec<i64> = vec![];
+    let mut osc_index = Map::new();
 
     for (n, t) in tracks.iter().enumerate() {
         if cancel() {
@@ -563,6 +573,16 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
             "stems_range": t["stems_range"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()),
             // What the separation measured (quality.rs): the deck can warn before a poor vocal stem goes on the floor.
             "stem_quality": t["stem_quality"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|q| q["grade"].clone())}).to_string())?;
+
+        // 6. Show automation: the track's OSC lanes (docs/OSC.md section 1), only when it has some.
+        let lanes = crate::osc::lanes(tid)?;
+        if !lanes.is_empty() {
+            let rel = format!("POCKETDECK/osc/{ext_id}.json");
+            std::fs::create_dir_all(root.join("POCKETDECK/osc"))?;
+            let file = crate::osc::lane_file(&audio_path, a["duration_ms"].as_f64().unwrap_or(0.0), &lanes);
+            std::fs::write(root.join(&rel), serde_json::to_string(&file)?)?;
+            osc_index.insert(audio_path.clone(), json!(format!("/{rel}")));
+        }
     }
 
     // Name tables
@@ -616,6 +636,10 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let n_stems = stem_manifest.len();
     crate::midi::copy_to_card(&pd)?;
     std::fs::write(pd.join("stems.json"), serde_json::to_string_pretty(&json!({"version": 3, "tracks": stem_manifest}))?)?;
+    // The OSC index and the targets from Settings → OSC, so the deck needs no OSC setup of its own. remove_stale reads
+    // it to keep the lane files it names and remove the rest of POCKETDECK/osc.
+    std::fs::write(pd.join("osc.json"), serde_json::to_string_pretty(&json!({
+        "version": 1, "targets": crate::osc::card_targets(), "tracks": osc_index}))?)?;
     // Everything that names files on the card (stems.json above, any other index) is written before this point:
     // remove_stale keeps only what this export wrote or those indexes point at.
     progress(0.97, "Removing what is no longer exported");
@@ -984,6 +1008,38 @@ mod export_tests {
         assert_eq!(e["frames"].as_u64(), Some(y.len() as u64));
         let flac = claxon::FlacReader::open(card.join(e["file"].as_str().unwrap().trim_start_matches('/'))).unwrap();
         assert_eq!((flac.streaminfo().channels, flac.streaminfo().samples), (8, Some(y.len() as u64)));
+
+        // Show automation: lanes and the targets from Settings → OSC reach POCKETDECK/osc.json and osc/<id>.json
+        // (docs/OSC.md section 1), the plan lists them, and after Undo the next export removes the lane file.
+        let targets = json!([{"name": "A", "host": "127.0.0.1", "port": 7000, "enabled": true}, {"name": "B", "host": "", "port": 8000}]);
+        crate::config::save_settings(json!({"osc_targets": crate::osc::clean_targets(&targets).unwrap()}).as_object().unwrap()).unwrap();
+        let lanes: Vec<crate::osc::Lane> = serde_json::from_value(json!([
+            {"kind": "envelope", "name": "Intensity", "address": "/lights/intensity", "type": "int", "min": 0, "max": 255, "targets": ["A"],
+             "points": [{"t_ms": 0, "v": 0.2, "curve": "linear"}, {"t_ms": 20000, "v": 1.0, "curve": "step"}]},
+            {"kind": "message", "name": "Scenes", "targets": ["A"], "messages": [{"t_ms": 16000, "address": "/scene/drop", "args": [1, 0.5, "go"]}]}
+        ])).unwrap();
+        let (stored, hid) = crate::osc::set_lanes(tid, lanes, "edit_osc_lanes").unwrap();
+        let p = plan(&card.to_string_lossy(), None, true).unwrap();
+        assert!(p["details"][0]["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap() == "OSC lanes: 2 written for the deck"), "{p}");
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        let index: Value = serde_json::from_slice(&std::fs::read(card.join("POCKETDECK/osc.json")).unwrap()).unwrap();
+        assert_eq!(index["version"], 1);
+        assert_eq!(index["targets"], json!([{"name": "A", "host": "127.0.0.1", "port": 7000, "enabled": true}]), "only targets with a host");
+        let lane_path = index["tracks"][path.as_str()].as_str().unwrap().to_string();
+        assert_eq!(lane_path, format!("/POCKETDECK/osc/{pdb_id:08X}.json"));
+        let file: Value = serde_json::from_slice(&std::fs::read(card.join(lane_path.trim_start_matches('/'))).unwrap()).unwrap();
+        assert_eq!((file["version"].as_i64(), file["file_path"].as_str()), (Some(1), Some(path.as_str())));
+        assert!((file["duration_ms"].as_f64().unwrap() - 40000.0).abs() < 50.0, "{}", file["duration_ms"]);
+        assert_eq!(serde_json::from_value::<Vec<crate::osc::Lane>>(file["lanes"].clone()).unwrap(), stored);
+        // The exact shape the deck reads: kind tag, "type", and integer vs float vs string arguments.
+        assert_eq!((file["lanes"][0]["kind"].as_str(), file["lanes"][0]["type"].as_str()), (Some("envelope"), Some("int")));
+        assert_eq!(file["lanes"][1]["messages"][0], json!({"t_ms": 16000, "address": "/scene/drop", "args": [1, 0.5, "go"]}));
+        assert!(db::undo(hid).unwrap());
+        assert!(crate::osc::lanes(tid).unwrap().is_empty(), "undo removes the lanes");
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        let index: Value = serde_json::from_slice(&std::fs::read(card.join("POCKETDECK/osc.json")).unwrap()).unwrap();
+        assert_eq!(index["tracks"], json!({}));
+        assert!(!card.join(lane_path.trim_start_matches('/')).exists(), "a lane file the index no longer names is removed");
 
         // Removing what is no longer exported (remove_stale).
         let names_in = |dir: &str| -> Vec<String> {

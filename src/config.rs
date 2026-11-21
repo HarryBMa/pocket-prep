@@ -34,6 +34,13 @@ pub fn defaults() -> Value {
         "stems_engine": "demucs",       // demucs (fast, 4 stems, small), roformer (GPU, 6 stems folded to 4, 350 MB model, optional) or
                                         // needle (the deck's own model: CPU, 4 stems, built in, less clean than htdemucs)
         "target_lufs": -9.0,            // loudness the deck should play tracks at; the export writes the gain to get there
+        // Show automation (src/osc.rs, docs/OSC.md): where OSC lanes are sent, targets A-E as in OSC/PILOT.
+        // The export writes the ones with a host to POCKETDECK/osc.json, so the deck needs no setup of its own.
+        "osc_targets": (["A", "B", "C", "D", "E"].iter().enumerate()
+            .map(|(i, n)| json!({"name": n, "host": "", "port": 7000 + i as u16, "enabled": false})).collect::<Vec<_>>()),
+        "osc_audition": false,          // send a track's lanes while the preview plays (off: DKPRP sends nothing to the network)
+        // DECK001's IP address on the network, for the OSC/PILOT layout (destination A, port 9000). Blank: a placeholder.
+        "osc_deck_address": "",
     })
 }
 
