@@ -297,6 +297,32 @@ mod tests {
         assert_eq!(std::fs::read(tmp("sixteen_out.wav")).unwrap(), std::fs::read(&src).unwrap());
     }
 
+    /// (frames, how many frames later than in `src16.wav` the audio sits) for one of the deck's MP3 fixtures
+    /// (DECK001 patch "pcmload", tests/fixtures/pcm): the lag with the smallest difference to the source.
+    fn against_source(name: &str) -> (usize, i64) {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pcm");
+        let src = clubcraft_audio::decode::decode_native(&dir.join("src16.wav")).unwrap();
+        let got = clubcraft_audio::decode::decode_native(&dir.join(name)).unwrap();
+        assert_eq!((src.sample_rate, got.sample_rate), (44_100, 44_100));
+        let err = |lag: i64| -> f64 {
+            (4_000..40_000i64).map(|i| (got.left[(i + lag) as usize] - src.left[i as usize]) as f64).map(|d| d * d).sum()
+        };
+        let lag = (-2_000..=2_000i64).min_by(|a, b| err(*a).total_cmp(&err(*b))).unwrap();
+        eprintln!("{name}: {} frames (source {}), audio {lag} frames late", got.left.len(), src.left.len());
+        (got.left.len(), lag)
+    }
+
+    /// The deck decodes MP3s itself with dr_mp3 (unprepared sticks, tracks over 4 GB). For a grid made here to sit on
+    /// the same samples there, both decodes must start at the same sample. With a LAME tag both cut the encoder delay
+    /// and the decoder's 529 frames: 88200 frames, offset 0, on both sides. Without a tag neither cuts anything.
+    #[test]
+    fn mp3_decode_starts_where_the_decks_does() {
+        assert_eq!(against_source("lame.mp3"), (88_200, 0), "LAME-tagged MP3: the deck has 88200 frames at offset 0");
+        let (frames, lag) = against_source("notag.mp3");
+        assert_eq!(lag, 1105, "untagged MP3: the deck's audio starts 1105 frames late");
+        assert!(frames > 88_200, "{frames}");
+    }
+
     /// Other rates are resampled without moving anything in time: a click at 1.000 s stays at 1.000 s.
     #[test]
     fn resampling_keeps_time() {
