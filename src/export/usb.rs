@@ -292,11 +292,16 @@ pub fn plan(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool) -> Re
         Some([pid]) if pls.iter().any(|p| p["id"] == json!(pid) && p["is_folder"].as_i64() != Some(1)) => crate::sets::report(*pid).ok(),
         _ => None,
     };
+    // Tracks an earlier export put on this card that this one won't have: the export removes them.
+    let previous: Value = std::fs::read(Path::new(root).join("POCKETDECK/export.json")).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let removes = previous["audio_files"].as_object().map_or(0, |m| m.keys()
+        .filter(|id| !tracks.iter().any(|t| t["id"].as_i64().is_some_and(|tid| tid.to_string() == **id))).count());
     Ok(json!({
         "set": set,
         "tracks": tracks.len(), "playlists": pls.len(), "bytes": need, "free": free, "fits": (need as f64) < free as f64 * 0.98,
         "unanalysed": tracks.iter().filter(|t| t["analysed_at"].is_null()).count(),
-        "with_stems": tracks.iter().filter(|t| t["stems"] == "done").count(),
+        "with_stems": tracks.iter().filter(|t| t["stems"] == "done").count(), "removes": removes,
         "warnings": warnings(&tracks), "details": details(&tracks, include_stems), "target_problem": target_problem(Path::new(root)),
         "foreign_library": foreign_library(Path::new(root)),
     }))
@@ -430,6 +435,8 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut exported = vec![];
     let mut written: Vec<Written> = vec![];
+    // Tracks skipped because their file is missing: their copy from an earlier export stays (remove_stale).
+    let mut kept: Vec<i64> = vec![];
 
     for (n, t) in tracks.iter().enumerate() {
         if cancel() {
@@ -441,6 +448,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         let src = track_path(t);
         if !src.exists() {
             skipped += 1;
+            kept.push(tid);
             continue;
         }
         let a = match analysis::load_analysis(tid) {
@@ -608,6 +616,18 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let n_stems = stem_manifest.len();
     crate::midi::copy_to_card(&pd)?;
     std::fs::write(pd.join("stems.json"), serde_json::to_string_pretty(&json!({"version": 3, "tracks": stem_manifest}))?)?;
+    // Everything that names files on the card (stems.json above, any other index) is written before this point:
+    // remove_stale keeps only what this export wrote or those indexes point at.
+    progress(0.97, "Removing what is no longer exported");
+    let mut audio_files: Map<String, Value> = written.iter()
+        .map(|w| (w.tid.to_string(), json!(w.card_path.trim_start_matches('/')))).collect();
+    let mut keep: Vec<String> = audio_files.values().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    keep.extend(exported.iter().map(|t| anlz_rel(*t as u32)));
+    keep.extend(exported.iter().map(|t| format!("POCKETDECK/analysis/{t:08X}.json")));
+    keep.extend(artwork_rows.iter().flat_map(|(_, p)| [p.trim_start_matches('/').to_string(), p.trim_start_matches('/').replace(".jpg", "_m.jpg")]));
+    keep.extend(stem_manifest.values().filter_map(|v| v["file"].as_str().map(|f| f.trim_start_matches('/').to_string())));
+    keep.extend(pls.iter().filter(|p| p["is_folder"].as_i64() != Some(1)).map(|p| format!("POCKETDECK/sets/{}.json", p["id"].as_i64().unwrap_or(0))));
+    let removed = remove_stale(&root, &keep, &kept, &mut audio_files);
     let warn = warnings(&tracks);
     progress(0.98, "Reading the card back");
     let check = validate(&root, &written, exported.len());
@@ -616,12 +636,98 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         "app": "Pocket Prep", "version": env!("CARGO_PKG_VERSION"),
         "exported_at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "tracks": tracks.len() - skipped, "playlists": pls.len(), "copied": copied,
-        "missing_files": skipped, "stems": n_stems, "warnings": warn,
+        "missing_files": skipped, "stems": n_stems, "warnings": warn, "removed": removed,
         // Lets the next export tell whether export.pdb is still ours (see foreign_library).
-        "pdb_blake3": blake3::hash(&pdb_bytes).to_hex().to_string(), "pdb_size": pdb_bytes.len()});
+        "pdb_blake3": blake3::hash(&pdb_bytes).to_hex().to_string(), "pdb_size": pdb_bytes.len(),
+        // Track id -> its audio file on the card, so the next export can remove copies it no longer writes.
+        "audio_files": audio_files});
     std::fs::write(pd.join("export.json"), serde_json::to_string_pretty(&summary)?)?;
     progress(1.0, "Done");
     Ok(summary)
+}
+
+/// The track id in a file or folder name DKPRP gives per track: `0000002A`, `0000002A.json`,
+/// `0000002A.flac` (8 hex digits), or artwork `a42.jpg` / `a42_m.jpg` (decimal). None for anything else.
+fn id_in_name(name: &str) -> Option<i64> {
+    let stem = name.split('.').next().unwrap_or("");
+    if let Some(dec) = stem.strip_prefix('a') {
+        return dec.trim_end_matches("_m").parse().ok();
+    }
+    (stem.len() == 8).then(|| i64::from_str_radix(stem, 16).ok()).flatten()
+}
+
+/// Remove what earlier exports left on the card that this export no longer writes: tracks removed
+/// from the library or left out of this export, the old copy after an artist or album rename, stems
+/// and artwork no longer exported, sets of deleted playlists, and lane files no index points at.
+/// Otherwise the deck, which finds tracks by scanning the card, would still show them.
+///
+/// Only DKPRP's own files go. The card is ours (export_to checks foreign_library first). Per-track
+/// files are removed only from the folders DKPRP alone writes, and only when named by a track id
+/// (sets: by a playlist id). Audio under Contents/ is removed only when the previous export.json
+/// lists it as DKPRP's copy, so cards from before this change keep their old audio until removed by
+/// hand. Tracks skipped because their file is missing (`kept`) keep everything, and their audio entry
+/// is carried into `audio_files`. `keep` = every relative path this export wrote.
+/// Returns how many files and folders were removed.
+fn remove_stale(root: &Path, keep: &[String], kept: &[i64], audio_files: &mut Map<String, Value>) -> usize {
+    let key = |p: &str| p.trim_start_matches('/').replace('\\', "/").to_lowercase();   // FAT and exFAT ignore case
+    let mut keep: std::collections::HashSet<String> = keep.iter().map(|p| key(p)).collect();
+    // Lane files: whatever the OSC index just written points at (docs/OSC.md).
+    let osc_index: Value = std::fs::read(root.join("POCKETDECK/osc.json")).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    keep.extend(osc_index["tracks"].as_object().into_iter().flatten().filter_map(|(_, f)| f.as_str().map(key)));
+    let mut removed = 0;
+
+    // 1. Audio the previous export copied (its export.json), unless this export wrote the same file.
+    let previous: Value = std::fs::read(root.join("POCKETDECK/export.json")).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    for (tid, path) in previous["audio_files"].as_object().into_iter().flatten() {
+        let Some(rel) = path.as_str() else { continue };
+        if tid.parse().is_ok_and(|t: i64| kept.contains(&t)) {
+            audio_files.entry(tid.clone()).or_insert_with(|| path.clone());
+            continue;
+        }
+        let safe = rel.starts_with("Contents/") && !rel.split('/').any(|c| c == ".." || c.is_empty());
+        if !safe || keep.contains(&key(rel)) {
+            continue;
+        }
+        let file = root.join(rel);
+        if std::fs::remove_file(&file).is_ok() {
+            removed += 1;
+            // Then the album and artist folders, if that left them empty (remove_dir fails otherwise).
+            let contents = root.join("Contents");
+            let mut dir = file.parent().map(Path::to_path_buf);
+            while let Some(d) = dir.filter(|d| d.starts_with(&contents) && *d != contents) {
+                if std::fs::remove_dir(&d).is_err() { break }
+                dir = d.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+
+    // 2. Per-track (and per-playlist) files in DKPRP's own folders.
+    let mut sweep = |dir: &str, id: &dyn Fn(&str) -> Option<i64>, kept: &[i64]| {
+        for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(n) = id(&name) else { continue };
+            if kept.contains(&n) || keep.contains(&key(&format!("{dir}/{name}"))) {
+                continue;
+            }
+            let p = e.path();
+            let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            removed += gone.is_ok() as usize;
+        }
+    };
+    for dir in ["POCKETDECK/analysis", "POCKETDECK/STEMS", "POCKETDECK/osc", "PIONEER/Artwork/00001"] {
+        sweep(dir, &id_in_name, kept);
+    }
+    let playlist_id = |name: &str| name.strip_suffix(".json").and_then(|n| n.parse().ok());
+    sweep("POCKETDECK/sets", &playlist_id, &[]);
+    let anlz_groups: Vec<String> = std::fs::read_dir(root.join("PIONEER/USBANLZ")).into_iter().flatten().flatten()
+        .map(|e| format!("PIONEER/USBANLZ/{}", e.file_name().to_string_lossy())).collect();
+    for group in &anlz_groups {
+        sweep(group, &id_in_name, kept);
+        let _ = std::fs::remove_dir(root.join(group));   // only if it is empty now
+    }
+    removed
 }
 
 /// The cues on an exported card per track title: (hot cues, memory cues) as (hot cue number, ms, loop end ms),
@@ -865,6 +971,7 @@ mod export_tests {
         assert_eq!(db::track(tid).unwrap().map(|t| crate::convert::state(tid, Path::new(t["path"].as_str().unwrap()))["deck_copy"].clone()), Some(json!(true)));
         export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
         assert!(audio_files(&card).iter().any(|f| f.ends_with(".flac")), "{:?}", audio_files(&card));
+        assert_eq!(audio_files(&card).len(), 1, "the WAV copy the FLAC replaced is removed: {:?}", audio_files(&card));
         crate::convert::remove(tid);
         assert!(crate::convert::existing(tid, Path::new(db::track(tid).unwrap().unwrap()["path"].as_str().unwrap())).is_none());
         export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();     // the original again
@@ -877,6 +984,47 @@ mod export_tests {
         assert_eq!(e["frames"].as_u64(), Some(y.len() as u64));
         let flac = claxon::FlacReader::open(card.join(e["file"].as_str().unwrap().trim_start_matches('/'))).unwrap();
         assert_eq!((flac.streaminfo().channels, flac.streaminfo().samples), (8, Some(y.len() as u64)));
+
+        // Removing what is no longer exported (remove_stale).
+        let names_in = |dir: &str| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(card.join(dir)).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+            v.sort();
+            v
+        };
+        // A second track, then an artist rename on the first: its old copy goes, the new one is there.
+        let song2 = tmp.join("music").join("Other - Second.wav");
+        std::fs::write(&song2, crate::testaudio::wav(44100, &y)).unwrap();
+        let tid2 = library::import_paths(&[song2.to_string_lossy().to_string()]).unwrap()[0];
+        analysis::analyse(tid2, &|_, _| {}).unwrap();
+        let artist = db::track(tid).unwrap().unwrap()["artist"].clone();
+        db::update_track(tid, &json!({"artist": "Renamed"}).as_object().unwrap().clone()).unwrap();
+        let s = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(audio_files(&card).len(), 2, "{:?}", audio_files(&card));
+        assert!(card.join("Contents/Renamed").is_dir());
+        assert!(s["removed"].as_u64().unwrap() >= 1, "{s}");
+        assert_eq!(names_in("POCKETDECK/analysis").len(), 2);
+        // A track whose file is missing is skipped but keeps its copy on the card.
+        std::fs::rename(&song2, tmp.join("music/away.wav")).unwrap();
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(audio_files(&card).len(), 2, "the skipped track keeps its copy");
+        assert_eq!(names_in("POCKETDECK/analysis"), [format!("{tid:08X}.json"), format!("{tid2:08X}.json")]);
+        // Removed from the library: the plan says so, then its audio, ANLZ folder and hints go; the first track keeps all.
+        std::fs::rename(tmp.join("music/away.wav"), &song2).unwrap();
+        library::remove_tracks(&[tid2]).unwrap();
+        assert_eq!(plan(&card.to_string_lossy(), None, true).unwrap()["removes"], 1);
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(audio_files(&card).len(), 1, "{:?}", audio_files(&card));
+        assert_eq!(names_in("POCKETDECK/analysis"), [format!("{tid:08X}.json")]);
+        assert!(!card.join(anlz_rel(tid2 as u32)).exists() && card.join(anlz_rel(tid as u32)).join("ANLZ0000.DAT").exists());
+        assert_eq!(names_in("POCKETDECK/STEMS"), [format!("{tid:08X}.flac")]);
+        // Stems left out of an export are removed too, since stems.json no longer points at them.
+        export_to(&card.to_string_lossy(), None, false, &|_, _| {}, &|| false).unwrap();
+        assert!(names_in("POCKETDECK/STEMS").is_empty());
+        // Files DKPRP didn't name are never touched.
+        std::fs::write(card.join("POCKETDECK/analysis/notes.txt"), "mine").unwrap();
+        export_to(&card.to_string_lossy(), None, false, &|_, _| {}, &|| false).unwrap();
+        assert!(card.join("POCKETDECK/analysis/notes.txt").exists());
+        db::update_track(tid, &json!({"artist": artist}).as_object().unwrap().clone()).unwrap();
 
         // Library search filters and smart playlists (1.7) and importing from rekordbox and Serato (1.8) use the
         // same database, so they run here too.
