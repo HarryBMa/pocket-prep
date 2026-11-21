@@ -92,7 +92,8 @@ A lane with `"muted": true` sends nothing. A lane with no enabled target sends n
 
 ## 2. DECK001 control API
 
-The deck listens on UDP **port 9000** (deck setting). Every address starts with `/deck001`.
+The deck listens on UDP **port 9000** (deck setting) once OSC CONTROL is switched on; it is off by default,
+because OSC has no password. Every address starts with `/deck001`.
 A **trigger** acts on an argument ≥ 0.5, or no argument; 0 (a button release) is ignored, so
 momentary buttons work. **Steps** take one int or float argument, rounded, −64…64.
 
