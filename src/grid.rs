@@ -23,6 +23,11 @@ use std::path::PathBuf;
 
 use crate::{analysis, config, db, pulse_grid};
 
+/// The tempo range a fix may leave a grid in: the deck's (its "gridfix" patch refuses the same presses), so a track
+/// corrected in either place ends up with the same grid. Double works up to 100 BPM, half from 120.
+const MIN_BPM: f64 = 60.0;
+const MAX_BPM: f64 = 200.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fix {
     Double,
@@ -109,16 +114,16 @@ pub fn fix(grid: &Value, f: Fix, duration_ms: f64) -> Result<Value> {
         // A beat halfway between every two. The first beat may now have one before it that is still at or after 0.
         Fix::Double => {
             let p = period / 2.0;
-            if 60_000.0 / p > 300.0 {
-                return Err(anyhow!("Double would be over 300 BPM"));
+            if 60_000.0 / p > MAX_BPM {
+                return Err(anyhow!("Double would be over {MAX_BPM} BPM"));
             }
             let k = (first / p).floor();
             set_simple(&mut g, p, first - k * p, 2 * down + k as i64, bpb, duration_ms);
         }
         // Every second beat, keeping the ones the bar line is on.
         Fix::Halve => {
-            if 60_000.0 / (period * 2.0) < 20.0 {
-                return Err(anyhow!("Half would be under 20 BPM"));
+            if 60_000.0 / (period * 2.0) < MIN_BPM {
+                return Err(anyhow!("Half would be under {MIN_BPM} BPM"));
             }
             let keep = down.rem_euclid(2);
             set_simple(&mut g, period * 2.0, first + keep as f64 * period, (down - keep) / 2, bpb, duration_ms);
@@ -264,8 +269,9 @@ mod tests {
             assert!(old.iter().all(|t| has(&new, *t)), "a beat moved (first {first})");
             assert!(new[0] >= 0.0 && new[0] < 60.0 / 124.0, "the first beat is the first one at or after 0: {}", new[0]);
             assert!((new[1] - new[0] - 60.0 / 124.0).abs() < 1e-9);
-            // The bar line stays on a beat that was a bar start.
-            assert!(has(&bars(&d), bars(&g)[0]), "bar start moved (first {first}, down {down})");
+            // Every old bar line is still a bar line, and the first one is the earliest at or after 0 s.
+            assert!(bars(&g).iter().all(|t| has(&bars(&d), *t)), "a bar line was lost (first {first}, down {down})");
+            assert!(bars(&d)[0] >= 0.0 && bars(&d)[0] < 4.0 * 60.0 / 124.0);
             assert_eq!((d["source"].as_str(), d["target_set_by"].as_str(), d["history"].as_array().unwrap().len()), (Some("user"), Some("user"), 1));
             assert_eq!(d["history"][0]["what"], "bpm");
             assert!(d["confidence"]["tempo_doubt"].is_null());
@@ -287,20 +293,23 @@ mod tests {
             assert!(new.iter().all(|t| has(&old, *t)), "a beat that wasn't there (first {first}, down {down})");
             assert!((new[1] - new[0] - 60.0 / 87.0).abs() < 1e-9);
             assert!((new.len() as i64 - (old.len() as i64 + 1) / 2).abs() <= 1);
-            // The first bar start stays a bar start.
-            assert!(has(&bars(&h), bars(&g)[0]), "bar start moved (first {first}, down {down})");
+            // The bar line's beat survives and stays beat 1; the new bar lines were bar lines.
+            assert!((bars(&h)[0] - bars(&g)[0]).abs() < 1e-6, "bar line moved (first {first}, down {down})");
+            assert!(bars(&h).iter().all(|t| has(&bars(&g), *t)));
             let u: Value = serde_json::from_str(&pulse_grid::undo(&h.to_string()).unwrap()).unwrap();
             assert_eq!((times(&u), u["downbeat_beat"].clone()), (old, g["downbeat_beat"].clone()));
         }
         // Double then half gives the same beats, as two history steps. The bar line need not come back: at double
         // tempo a bar is half as long, so two of its starts fall in one bar of the slower grid (undo is the way back).
-        let g = grid(137.5, 124.0, 2, 240_000.0);
+        let g = grid(137.5, 87.0, 2, 240_000.0);
         let back = fix(&fix(&g, Fix::Double, 240_000.0).unwrap(), Fix::Halve, 240_000.0).unwrap();
         assert!(times(&back).len() == times(&g).len() && times(&back).iter().all(|t| has(&times(&g), *t)));
         assert_eq!(back["history"].as_array().unwrap().len(), 2);
         // Out of the range a grid may have.
-        assert!(fix(&grid(10.0, 200.0, 0, 60_000.0), Fix::Double, 60_000.0).is_err());
-        assert!(fix(&grid(10.0, 30.0, 0, 60_000.0), Fix::Halve, 60_000.0).is_err());
+        assert!(fix(&grid(10.0, 100.5, 0, 60_000.0), Fix::Double, 60_000.0).is_err());
+        assert!(fix(&grid(10.0, 100.0, 0, 60_000.0), Fix::Double, 60_000.0).is_ok());
+        assert!(fix(&grid(10.0, 119.5, 0, 60_000.0), Fix::Halve, 60_000.0).is_err());
+        assert!(fix(&grid(10.0, 120.0, 0, 60_000.0), Fix::Halve, 60_000.0).is_ok());
     }
 
     #[test]
@@ -356,13 +365,14 @@ pub fn library_test(tmp: &std::path::Path) {
     let (before, bpm) = (beats(), row()["bpm"].as_f64().unwrap());
     assert!(load(track_id).is_none() && before.len() > 40);
 
-    // Double: every old beat is still a beat, twice as many, the BPM in the row doubled, the cues where they were.
-    let h = apply(track_id, Fix::Double).unwrap();
-    let doubled = beats();
-    assert!(ms(&before).iter().all(|t| near(&ms(&doubled), *t)), "a beat moved");
-    assert!((doubled.len() as i64 - 2 * before.len() as i64).abs() <= 2);
-    assert!((row()["bpm"].as_f64().unwrap() - 2.0 * bpm).abs() < 0.02);
-    assert!(near(&downs(&doubled), downs(&before)[0]));
+    // Half (128 to 64 BPM): every beat left was a beat, half as many, the bar line where it was, the BPM in the
+    // row halved, the cues where they were.
+    let h = apply(track_id, Fix::Halve).unwrap();
+    let halved = beats();
+    assert!(ms(&halved).iter().all(|t| near(&ms(&before), *t)), "a beat that wasn't there");
+    assert!((halved.len() as i64 * 2 - before.len() as i64).abs() <= 2);
+    assert!((row()["bpm"].as_f64().unwrap() - bpm / 2.0).abs() < 0.02);
+    assert_eq!(downs(&halved)[0], downs(&before)[0], "the bar line's beat survives");
     assert_eq!(crate::library::cues(track_id).unwrap(), cues, "cues keep their positions");
     // What the stick would carry: valid for the shared reader, with the file it belongs to, and it matches the PQTZ
     // beats to the millisecond (0.1 §5).
@@ -372,13 +382,13 @@ pub fn library_test(tmp: &std::path::Path) {
                (Some("/Contents/A/B/x.wav"), Some(1234), Some("user"), 1));
     assert_eq!(pulse_grid::check(&stick).unwrap(), stick);
     let t = pulse_grid::beat_times(&stick).unwrap();
-    assert_eq!(t.len(), doubled.len());
-    assert!(t.iter().zip(&doubled).all(|(s, b)| ((1000.0 * s + 0.5).floor() - b.1 as f64).abs() <= 1.0), "sidecar and PQTZ differ");
-    assert_eq!(g["downbeat_beat"].as_i64(), doubled.iter().position(|b| b.0 == 1).map(|i| i as i64));
+    assert_eq!(t.len(), halved.len());
+    assert!(t.iter().zip(&halved).all(|(s, b)| ((1000.0 * s + 0.5).floor() - b.1 as f64).abs() <= 1.0), "sidecar and PQTZ differ");
+    assert_eq!(g["downbeat_beat"].as_i64(), halved.iter().position(|b| b.0 == 1).map(|i| i as i64));
 
     // A nudge after the fix is applied on top of it.
     db::update_track(track_id, json!({"grid_offset_ms": 5.0}).as_object().unwrap()).unwrap();
-    assert!(ms(&beats()).iter().zip(ms(&doubled)).all(|(a, b)| a.abs_diff(b + 5) <= 1));
+    assert!(ms(&beats()).iter().zip(ms(&halved)).all(|(a, b)| a.abs_diff(b + 5) <= 1));
     db::update_track(track_id, json!({"grid_offset_ms": 0.0}).as_object().unwrap()).unwrap();
 
     // The app's Undo is one step back in the grid's history.
@@ -386,17 +396,23 @@ pub fn library_test(tmp: &std::path::Path) {
     assert_eq!(ms(&beats()), ms(&before));
     assert!((row()["bpm"].as_f64().unwrap() - bpm).abs() < 0.02);
     assert_eq!(load(track_id).unwrap()["history"], json!([]));
+    // 256 BPM is outside what a deck plays (60 to 200): refused, nothing changed.
+    assert!(apply(track_id, Fix::Double).is_err());
+    assert_eq!(beats(), before);
 
-    // Half, then bar line +1 (two steps), then both undone.
+    // Half, double (every old beat is a beat again, every old bar line still a bar line), bar line +1: three steps,
+    // then all three undone.
     let h1 = apply(track_id, Fix::Halve).unwrap();
-    let halved = beats();
-    assert!(ms(&halved).iter().all(|t| near(&ms(&before), *t)) && (halved.len() as i64 * 2 - before.len() as i64).abs() <= 2);
-    let h2 = apply(track_id, Fix::BarPlusOne).unwrap();
+    let h2 = apply(track_id, Fix::Double).unwrap();
+    let doubled = beats();
+    assert_eq!(ms(&doubled), ms(&before));
+    assert!(downs(&halved).iter().all(|t| near(&downs(&doubled), *t)));
+    let h3 = apply(track_id, Fix::BarPlusOne).unwrap();
     let moved = beats();
-    assert_eq!(ms(&moved), ms(&halved));
-    assert_eq!(downs(&moved)[0].abs_diff(downs(&halved)[0] + (halved[1].1 - halved[0].1)) <= 1 || downs(&moved)[0] < downs(&halved)[0], true);
-    assert_eq!(load(track_id).unwrap()["history"].as_array().unwrap().len(), 2);
-    assert!(db::undo(h2).unwrap() && db::undo(h1).unwrap());
+    assert_eq!(ms(&moved), ms(&doubled));
+    assert_eq!(downs(&moved)[0], downs(&doubled)[0] + (doubled[1].1 - doubled[0].1), "the bar starts one beat later");
+    assert_eq!(load(track_id).unwrap()["history"].as_array().unwrap().len(), 3);
+    assert!(db::undo(h3).unwrap() && db::undo(h2).unwrap() && db::undo(h1).unwrap());
     assert_eq!(beats(), before);
     assert!(!db::tx(|c| undo_on(c, track_id)).unwrap(), "nothing left to undo");
     let _ = std::fs::remove_file(path(track_id));
