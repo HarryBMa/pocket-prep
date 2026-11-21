@@ -118,10 +118,14 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   174 case or find a signal p13 locks 3:4 on.
 
 ## Card format decisions
-- Audio files are copied **byte for byte**, never transcoded or resampled. The PDB sample_rate,
-  bitrate and bit depth come from the file itself. The deck resamples everything to its 48 kHz output.
-- The deck decodes MP3, FLAC and 16-bit PCM WAV only. Anything else (M4A, AIFF, 24-bit WAV) is
-  still copied (CDJs play it) but listed as a warning in the export plan, the result and export.json.
+- Audio goes on the card as **16-bit PCM**: WAV by default, AIFF as a setting (`export_audio`), at 44.1 or
+  48 kHz (other rates resampled), made from the same decode the analysis used (src/pcm.rs; task 1.9, 21 Nov:
+  the deck's engine plays PCM only). The PDB path, file size, rate and bit depth are those of that file, and so
+  are the paths in the ANLZ files, the hints and stems.json. A 16-bit source is written bit for bit; anything
+  else is dithered to 16 bit. The originals in the library are never touched.
+- Only a track too long for a 4 GB WAV / AIFF (about 6 h 45 min at 44.1 kHz) is copied as it is, with a note
+  in the export plan. The old "Convert for the deck" FLAC copies are gone (copies already made stay in
+  `converted/` in the data folder, unused).
 - Stems: see docs/STEMS_FORMAT.md (8-ch interleaved, data at byte 4096, timed in seconds).
 
 ## Not verified / known gaps (priority order)

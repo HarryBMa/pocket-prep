@@ -12,7 +12,6 @@
 mod analysis;
 mod config;
 mod controllers;
-mod convert;
 mod db;
 mod deck_link;
 mod embed;
@@ -24,6 +23,7 @@ mod library;
 mod meter;
 mod midi;
 mod models;
+mod pcm;
 mod player;
 mod pulse;
 mod mood;

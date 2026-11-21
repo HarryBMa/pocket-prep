@@ -94,7 +94,7 @@ Sound itself is silent in the preview. On **Your PC** listen for real.
 - [ ] **Scope** (Both): All tracks or Playlists. With **one** playlist ticked a **Set** strip appears (see 11).
 - [ ] **Export** (Your PC): the arrow button. Afterwards: "Checked: N files on the card read back as written" (or the first problem).
 - [ ] **Foreign library** (Your PC, careful): a drive that already has someone else's rekordbox library is **refused**, not overwritten.
-- [ ] **What lands** (Your PC): `PIONEER/` (database, ANLZ files, artwork), `Contents/` (audio, byte for byte), `POCKETDECK/` (stems.json, analysis hints, sets/).
+- [ ] **What lands** (Your PC): `PIONEER/` (database, ANLZ files, artwork), `Contents/` (audio as 16-bit WAV, or AIFF if set in Settings), `POCKETDECK/` (stems.json, analysis hints, sets/).
 - [ ] **Rekordbox / CDJ** (Your PC, if you have one): does it read the stick? Not tested on hardware.
 
 ## 11. Sets
@@ -111,7 +111,7 @@ Sound itself is silent in the preview. On **Your PC** listen for real.
 
 ## 13. Import
 - [ ] **Add files / folder** (Your PC): the buttons in the top bar import audio (mp3, wav, flac, aiff, m4a); analysis starts by itself.
-- [ ] **Convert for the deck** (Your PC): a file the deck can't play (24-bit WAV, M4A) shows a note and "Convert for the deck".
+- [ ] **Export format** (Your PC): Settings > "Audio on the drive" WAV or AIFF; a 24-bit WAV, an M4A and an MP3 all arrive as 16-bit files that play on the deck and on a CDJ, cues on the beat.
 
 ## 14. Safety rules (don't skip)
 - [ ] The export **never overwrites** a foreign rekordbox library.

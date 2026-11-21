@@ -13,7 +13,7 @@ The firmware doesn't read stems yet; this is the contract for when it does.
 ```
 POCKETDECK/stems.json              index: which stem file belongs to which track
 POCKETDECK/STEMS/<ID>.flac         one file per track, ID = rekordbox track id as 8 hex digits
-Contents/.../<track>               the original audio, copied byte for byte (untouched)
+Contents/.../<track>.wav | .aiff   the audio as 16-bit PCM (the same decode the stems were made from)
 ```
 
 `stems.json`:
