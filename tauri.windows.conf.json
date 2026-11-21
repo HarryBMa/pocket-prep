@@ -13,6 +13,10 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       },
+      "signCommand": {
+        "cmd": "powershell",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/sign-windows.ps1", "%1"]
+      },
       "nsis": {
         "installerHooks": "tools/windows-installer-hooks.nsh",
         "installMode": "currentUser",

@@ -2,13 +2,20 @@
 # its 2 MB bootstrapper), macOS Apple Silicon and Intel (.app + DMG, CoreML model), Linux x64
 # (AppImage + .deb). The Demucs model (174 MB) isn't in git and isn't in the Windows/Linux
 # installers: the `model` job exports it once, pins its SHA-256 in models/manifest.json (built
-# into every app) and publishes it as a release asset the app fetches on request (src/models.rs).
-# Builds are unsigned (Windows SmartScreen and macOS Gatekeeper warn).
+# into every app) and the release carries it as an asset the app fetches on request (src/models.rs).
+# The Macs bundle the CoreML version instead, made once by the `coreml` job.
+#
+# Installers are signed when the signing secrets exist and unsigned otherwise (Windows
+# SmartScreen and macOS Gatekeeper then warn). A version tag (v1.2.3) puts the installers and
+# the model into a draft release. See docs/RELEASING.md for the secrets and how to cut a release.
 name: build
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   model:
@@ -44,22 +51,42 @@ jobs:
             models/htdemucs.json
             models/htdemucs_mood.onnx
             models/manifest.json
-      - name: Publish the stems model with the release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+
+  # CoreML can only be made on a Mac, and PyTorch has no Intel Mac builds (the Intel job used
+  # to fail here), so it is made once on Apple Silicon for both Macs. It takes several minutes,
+  # so it is kept in the Actions cache, keyed on the export script.
+  coreml:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cached CoreML model
+        id: cache
+        uses: actions/cache@v4
         with:
-          files: models/htdemucs.onnx
-          draft: true
+          path: models/htdemucs.mlmodelc
+          key: models-coreml-${{ hashFiles('tools/export_demucs_onnx.py') }}
+      - uses: astral-sh/setup-uv@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Export the Demucs model (CoreML)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          uv run --python 3.11 --with demucs==4.0.1 --with torch==2.5.1 --with torchaudio==2.5.1 \
+            --with coremltools==8.3 --with "numpy<2" tools/export_demucs_onnx.py models --coreml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coreml
+          path: models/htdemucs.mlmodelc
+          if-no-files-found: error
 
   build:
-    needs: model
+    needs: [model, coreml]
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-14
+          - os: macos-15                # macos-14 was retired on 2026-11-02
             target: aarch64-apple-darwin
           - os: macos-15-intel          # macos-13 was retired; its job queued for ever (every earlier tag build timed out on it)
             target: x86_64-apple-darwin
@@ -68,7 +95,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
       - name: Linux build dependencies (WebKitGTK for Tauri, ALSA)
         if: runner.os == 'Linux'
         run: |
@@ -78,18 +104,75 @@ jobs:
         with:
           name: models
           path: models
-      - name: Export the Demucs model (CoreML)
+      - uses: actions/download-artifact@v4
         if: runner.os == 'macOS'
-        run: |
-          uv run --python 3.11 --with demucs==4.0.1 --with torch==2.5.1 --with torchaudio==2.5.1 \
-            --with coremltools==8.3 --with "numpy<2" tools/export_demucs_onnx.py models --coreml
+        with:
+          name: coreml
+          path: models/htdemucs.mlmodelc
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --release
+
+      # Signing secrets are passed on only when they are set: Tauri treats a variable that is
+      # present but empty as a value and would try (and fail) to sign or notarise with it.
+      - name: macOS signing and notarisation (when the secrets are set)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No APPLE_CERTIFICATE secret: the app is built unsigned (ad hoc). See docs/RELEASING.md."
+            exit 0
+          fi
+          if [ -z "$APPLE_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::error::APPLE_CERTIFICATE is set, so APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY must be too."
+            exit 1
+          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+            { echo "$v<<END_OF_SECRET"; printf '%s\n' "${!v}"; echo "END_OF_SECRET"; } >> "$GITHUB_ENV"
+          done
+          if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+            { echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"; echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"; } >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signed but not notarised (APPLE_API_ISSUER, APPLE_API_KEY and APPLE_API_KEY_P8 not all set): Gatekeeper will still warn."
+          fi
+
+      # Windows signing happens inside the Tauri build: tauri.windows.conf.json's signCommand runs
+      # tools/sign-windows.ps1 on each file, which signs with Artifact Signing when
+      # ARTIFACT_SIGNING_ENDPOINT is set and does nothing otherwise. Its client needs .NET 10.
+      - name: Windows signing check
+        id: winsign
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+        run: |
+          if [ -n "$ARTIFACT_SIGNING_ENDPOINT" ]; then echo "sign=true" >> "$GITHUB_OUTPUT"
+          else echo "No ARTIFACT_SIGNING_ENDPOINT secret: the installer is built unsigned. See docs/RELEASING.md."; fi
+      - uses: actions/setup-dotnet@v4
+        if: steps.winsign.outputs.sign == 'true'
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Build installer
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
         run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }}
       - name: Installer size
         shell: bash
@@ -102,3 +185,28 @@ jobs:
             target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
             target/${{ matrix.target }}/release/bundle/deb/*.deb
+
+  # A version tag puts the installers and the stems model (the URL pinned in manifest.json) into
+  # one draft release, to try and publish by hand.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pocket-prep-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: models
+          path: models
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            dist/*
+            models/htdemucs.onnx

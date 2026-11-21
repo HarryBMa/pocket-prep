@@ -126,15 +126,21 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
 
 ## Not verified / known gaps (priority order)
 1. **Keys unconfirmed** on real tracks: tests/known_tracks.json holds ClubCraft's keys; confirm them.
-2. **Unsigned builds**: Windows SmartScreen and macOS Gatekeeper warn (right-click > Open on Mac).
-3. **CI never ran** (no GitHub remote). Windows was verified locally and in Windows Sandbox (clean,
-   offline); macOS on `brain` over SSH (window never opened by a person); Linux untested.
+2. **Signing set up, not yet used**: CI signs Windows (Artifact Signing) and macOS (Developer ID +
+   notarisation) as soon as the secrets exist (docs/RELEASING.md); until then SmartScreen and Gatekeeper warn.
+3. **CI only partly proven**: every GitHub run so far was cancelled. The last one (2026-11-10, run
+   42814706215) passed tests and built installers on Windows and Linux; the Intel Mac failed making
+   CoreML (no PyTorch for Intel Macs) and macos-14 never started (retired). Both are fixed in
+   build.yml (a `coreml` job on Apple Silicon, macos-15), along with signing and a draft release
+   on tags; that version is actionlint-clean but hasn't run. Windows was also verified locally and
+   in Windows Sandbox; macOS on `brain` over SSH (window never opened by a person).
 4. **"Add to the existing library"** (merging into a rekordbox export we didn't write) isn't built;
    such drives are refused (src/export/usb.rs foreign_library, test with a real rekordbox export).
-5. **Dragging files from Explorer/Finder doesn't import** (HTML drag and drop is kept for playlists).
+5. **Done**: files and folders dragged from Explorer/Finder onto the window are imported (main.rs
+   DragDrop -> ui/app.js dkprpDrop); tracks are dragged onto playlists with the pointer instead.
 6. CDJ compatibility of export.pdb untested on hardware (data pages only). rekordcrate and the deck firmware's parser read it.
 7. Stems are hard-clipped at 16-bit (~0.01 % of drum samples on brickwalled masters).
-8. Export rewrites all ANLZ files and the PDB each time; doesn't remove deleted tracks from the stick.
+8. **Done**: export removes what an earlier export left on the drive that this one no longer has.
 9. Deck side not built: POCKETDECK/ reading, file upload (docs/SYNC_OPTIONS.md), cue import
    (docs/DECK_CUE_IMPORT.md: re-exports orphan cues edited on the deck until that exists).
 
