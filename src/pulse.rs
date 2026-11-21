@@ -138,7 +138,7 @@ fn logistic(z: f64) -> f64 {
     1.0 / (1.0 + (-z).exp())
 }
 
-/// The C++ side's ABI version (2 for this package). `analyse` refuses to run against another one.
+/// The C++ side's ABI version (3 for this package: 2 plus the grid sidecar functions). `analyse` needs at least 2.
 pub fn abi_version() -> i32 {
     // SAFETY: no arguments, returns a plain int.
     unsafe { pulse_abi_version() }
@@ -154,7 +154,7 @@ pub fn analyse(left: &[f32], right: &[f32], rate: u32, threads: i32) -> Option<P
 
 /// As `analyse`, with every option given.
 pub fn analyse_with(left: &[f32], right: &[f32], rate: u32, o: PulseOptions) -> Option<PulseGrid> {
-    if left.is_empty() || left.len() != right.len() || rate == 0 || abi_version() != 2 {
+    if left.is_empty() || left.len() != right.len() || rate == 0 || abi_version() < 2 {
         return None;
     }
     let mut interleaved = Vec::with_capacity(left.len() * 2);
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn abi_is_2() {
-        assert_eq!(abi_version(), 2);
+        assert!(abi_version() >= 2);
         assert_eq!(MODEL, "PULSE001");
     }
 

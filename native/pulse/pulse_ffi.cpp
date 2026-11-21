@@ -4,8 +4,26 @@
 // including the two that predict faults (grid_activation -> wrong tempo, bar_vote_margin -> wrong bar line) and
 // the phase stage's result. pulse_analyze (ABI 1, DKPRP branch pulse-grid) is kept unchanged for old callers.
 // Both return 1 when Pulse found a steady grid (>= 60 % of beat peaks on one tempo line), else 0.
+//
+// ABI 3 (16 Nov 2026, contract 0.1 agreed): the grid sidecar v2 functions (pulse_grid_*), JSON in / JSON out and
+// plain arrays (R4). Every string these functions return, the JSON results AND the *error string of
+// pulse_grid_check, is freed with pulse_grid_free and only with it. pulse_grid_free(NULL) does nothing.
+// ABI 1 and 2 functions are unchanged.
 #include "pulse_beat.h"
+#include "pulse_grid.h"
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <string>
+
+namespace {
+char* dup(const std::string& s) {
+    char* p = static_cast<char*>(std::malloc(s.size() + 1));
+    if (p) std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
+}
+}  // namespace
 
 extern "C" {
 
@@ -41,7 +59,7 @@ int pulse_analyze(const float* interleaved, std::size_t frames, int channels, in
 }
 
 // ── ABI 2 ───────────────────────────────────────────────────────────────────
-int pulse_abi_version(void) { return 2; }
+int pulse_abi_version(void) { return 3; }   // 3 since 16 Nov 2026 (pulse_grid_*); 2 and 1 still work
 
 struct PulseOptionsC {
     int threads;            // 0 = cores - 1, at most 3; pass 1 when several analyses run at once
@@ -105,5 +123,114 @@ int pulse_analyze2(const float* interleaved, std::size_t frames, int channels, i
         return 0;
     }
 }
+
+// ── ABI 3: grid sidecar v2 (contract 0.1 §8) ────────────────────────────────────────────────────────────
+// Normalised JSON (§4.6 checked, §6 field order, compact, unknown fields kept) or NULL with *error set to the
+// reason (error may be NULL). Free both with pulse_grid_free. File fields may be null (DKPRP's own copy).
+char* pulse_grid_check(const char* json, char** error) {
+    if (error) *error = nullptr;
+    try {
+        PulseGrid::File f;
+        std::string why;
+        if (!json || !PulseGrid::parse(json, f, &why)) {
+            if (error) *error = dup(json ? why : "no JSON");
+            return nullptr;
+        }
+        return dup(PulseGrid::write(f));
+    } catch (...) {
+        if (error) *error = dup("internal error");
+        return nullptr;
+    }
+}
+
+// t(i) in seconds for i < n into out; returns the beats written. out NULL or n 0: returns beat_count.
+// -1 when the JSON is not a valid grid.
+int pulse_grid_beat_times(const char* json, double* out, int n) {
+    try {
+        PulseGrid::File f;
+        if (!json || !PulseGrid::parse(json, f, nullptr)) return -1;
+        if (!out || n <= 0) return f.grid.beatCount;
+        const int m = std::min(n, f.grid.beatCount);
+        for (int i = 0; i < m; ++i) out[i] = PulseGrid::beatTime(f.grid, i);
+        return m;
+    } catch (...) { return -1; }
+}
+
+// CLAMP001's anchors (§4.5): n triples {source_frame, beat, hard (0 / 1)} into out; returns the anchors written.
+// out NULL or n 0: returns how many there are. -1 when the JSON is not a valid grid.
+int pulse_grid_warp_anchors(const char* json, double sample_rate, double* out, int n) {
+    try {
+        PulseGrid::File f;
+        if (!json || !PulseGrid::parse(json, f, nullptr) || !(sample_rate > 0)) return -1;
+        const auto a = PulseGrid::warpAnchors(f.grid, sample_rate);
+        if (!out || n <= 0) return int(a.size());
+        const int m = std::min(n, int(a.size()));
+        for (int i = 0; i < m; ++i) {
+            out[3 * i] = a[std::size_t(i)].sourceFrame;
+            out[3 * i + 1] = a[std::size_t(i)].beat;
+            out[3 * i + 2] = a[std::size_t(i)].hard ? 1.0 : 0.0;
+        }
+        return m;
+    } catch (...) { return -1; }
+}
+
+// The file with the current grid pushed onto its history (§7.1; call before changing the grid). NULL when the
+// JSON is not a valid grid or by / what are not one of the contract's words.
+char* pulse_grid_push_history(const char* json, const char* by, const char* what) {
+    try {
+        PulseGrid::File f;
+        if (!json || !by || !what || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::pushHistory(f, by, what)) return nullptr;
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+
+// The file with history[0] made current (§7.1). NULL when there is nothing to undo or the JSON is not valid.
+char* pulse_grid_undo(const char* json) {
+    try {
+        PulseGrid::File f;
+        if (!json || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::undo(f)) return nullptr;
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+
+// The old reader's grid for a tempo-map grid (§8, D1: what to play with the warp off). Constant grids come back
+// unchanged. NULL when no straight section holds >= 60 % of the beats (analyse the track as before).
+char* pulse_grid_fallback(const char* json) {
+    try {
+        PulseGrid::File f, o;
+        if (!json || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::fallbackGrid(f.grid, o.grid)) return nullptr;
+        o.hasPhrases = f.hasPhrases;
+        o.phrases = f.phrases;
+        o.phrasesSource = f.phrasesSource;
+        return dup(PulseGrid::write(o));
+    } catch (...) { return nullptr; }
+}
+
+// Pulse on the audio, then the v2 grid (task 1.1): a constant grid, or a tempo map for a drifting track. The
+// result is a sidecar with file_path / file_size null, made_by / made_at unset (0 / null) and no history: the
+// caller fills them. NULL when there is no steady grid. tempo_maps 0: constant grids only (as before 1.1).
+char* pulse_grid_analyze(const float* interleaved, std::size_t frames, int channels, int rate,
+                         const PulseOptionsC* options, int tempo_maps) {
+    try {
+        PulseBeat::Options opt;
+        double snap = 0.02;
+        if (options) {
+            opt.threads = options->threads;
+            opt.doubleTimeRule = options->double_time_rule != 0;
+            opt.refinePhase = options->refine_phase != 0;
+            opt.maxSeconds = options->max_seconds;
+            snap = options->snap_bpm;
+        }
+        const PulseBeat::Result r = PulseBeat::analyze(interleaved, frames, channels, rate, snap, opt);
+        PulseGrid::MapOptions mo;
+        mo.tempoMaps = tempo_maps != 0 && !(opt.maxSeconds > 0);   // a map needs the whole track's beats
+        mo.integerSnapBpm = snap;
+        PulseGrid::File f;
+        if (rate <= 0 || !PulseGrid::makeGrid(r, double(frames) / rate, f.grid, mo)) return nullptr;
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+
+void pulse_grid_free(char* s) { std::free(s); }
 
 }  // extern "C"

@@ -2,7 +2,7 @@
 fn main() {
     tauri_build::build();
 
-    let files = ["native/pulse/pulse_beat.cpp", "native/pulse/pulse_ffi.cpp"];
+    let files = ["native/pulse/pulse_beat.cpp", "native/pulse/pulse_grid.cpp", "native/pulse/pulse_ffi.cpp"];
     let mut b = cc::Build::new();
     b.cpp(true).std("c++17").include("native/pulse");
     for f in files {
@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rerun-if-changed={f}");
     }
     println!("cargo:rerun-if-changed=native/pulse/pulse_beat.h");
+    println!("cargo:rerun-if-changed=native/pulse/pulse_grid.h");
     println!("cargo:rerun-if-changed=native/pulse/pulse_weights.h");
     if b.get_compiler().is_like_msvc() {
         b.flag("/O2").flag("/fp:fast");

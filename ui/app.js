@@ -1292,7 +1292,10 @@ function renderDetail() {
       h("button", { "aria-label": "Earlier by 1 ms ([, Shift for 10 ms)", title: "Earlier by 1 ms ([, Shift+[ for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? -10 : -1) }, "‹"),
       h("span", { id: "gridReadout", "aria-live": "polite" }, fmtNudge(gridNow(t))),
       h("button", { "aria-label": "Later by 1 ms (], Shift for 10 ms)", title: "Later by 1 ms (], Shift+] for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? 10 : 1) }, "›"),
-      h("button", { class: "tb small", "aria-label": "Move the bar start one beat later", title: "Downbeat +1", onclick: () => gridNudge(0, 1) }, "+1"),
+      h("button", { class: "tb small", "aria-label": "Move the bar start one beat later", title: "Bar line +1 beat (one undo step)", onclick: () => gridFix("bar") }, "+1"),
+      h("button", { class: "tb small", "aria-label": "Half tempo: keep every second beat", title: `Half tempo (${(t.grid.bpm / 2).toFixed(1)} BPM): every second beat, the others stay where they are`, onclick: () => gridFix("halve") }, "÷2"),
+      h("button", { class: "tb small", "aria-label": "Double tempo: a beat between every two", title: `Double tempo (${(t.grid.bpm * 2).toFixed(1)} BPM): a beat between every two, the others stay where they are`, onclick: () => gridFix("double") }, "×2"),
+      t.grid_fix?.other_bpm ? h("span", { class: "muted", title: `PULSE001 is not sure of the tempo (${Math.round(t.grid_fix.doubt * 100)} % doubt): it may be ${t.grid_fix.other_bpm} BPM. Listen, then ×2 or ÷2 if it is.` }, `${t.grid.bpm.toFixed(1)} or ${t.grid_fix.other_bpm}?`) : null,
       h("button", { class: "tb small grid-ok", "aria-pressed": String(!!t.grid_ok_at), "aria-label": t.grid_ok_at ? "Beat grid confirmed: click to unconfirm" : "Confirm the beat grid by ear",
         title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
       h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid", onclick: gridReset }, icon("refresh", "ic sm")))
@@ -1672,6 +1675,18 @@ function gridNudge(dMs, dBeat = 0) {
   syncMarkers();
   const r = $("#gridReadout"); if (r) r.textContent = fmtNudge(p);
   clearTimeout(state.gridT); state.gridT = setTimeout(() => saveGrid().catch(fail), 600);
+}
+// Half / double tempo and bar line +1 (the server's grid.rs): one press, one undo step in the grid's own history.
+async function gridFix(fix) {
+  const t = state.current;
+  if (!t?.grid) return toast("Analyse the track first: there's no beat grid to fix", null, true);
+  try {
+    if (state.gridPending) await saveGrid();
+    const r = await api(`/api/tracks/${t.id}/grid`, { body: { fix } });
+    toast(fix === "bar" ? "Bar line one beat later" : fix === "double" ? "Tempo doubled" : "Tempo halved", r.undo);
+    await openTrack(t.id);
+    loadTracks();
+  } catch (e) { fail(e); }
 }
 function gridReset() {
   const t = state.current;

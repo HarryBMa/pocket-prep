@@ -327,12 +327,22 @@ pub fn add_shifted_key(t: &mut crate::db::Row) {
 /// later). The result is normalised the way the analysis writes it: the first beat in
 /// [0, period), and `downbeat_index` (0-3) the index of the first downbeat. Without a nudge the
 /// analysis comes back unchanged.
+///
+/// A track with a grid file (grid.rs: a half / double / bar line fix was used) takes its grid from that file, and
+/// the nudge counts from the values it had when the file was written.
 pub fn user_grid(a: &Value, track: &db::Row) -> Value {
     let off = track.get("grid_offset_ms").and_then(Value::as_f64).unwrap_or(0.0);
     let shift = track.get("downbeat_shift").and_then(Value::as_i64).unwrap_or(0);
+    let fixed = track.get("id").and_then(Value::as_i64).and_then(|id| crate::grid::onto(a, id));
+    let (fixed, off, shift) = match fixed {
+        Some((g, off0, shift0)) => (Some(g), off - off0, shift - shift0),
+        None => (None, off, shift),
+    };
+    let a = fixed.as_ref().unwrap_or(a);
     let period = a["period_ms"].as_f64().unwrap_or(0.0);
     // Beats per bar: the track row has the DJ's choice (or the analysed one, copied there); the analysis has its own.
-    let bpb = track.get("beats_per_bar").and_then(Value::as_i64).or(a["beats_per_bar"].as_i64()).filter(|b| (2..=12).contains(b)).unwrap_or(4);
+    let bpb = if fixed.is_some() { a["beats_per_bar"].as_i64() } else { track.get("beats_per_bar").and_then(Value::as_i64).or(a["beats_per_bar"].as_i64()) }
+        .filter(|b| (2..=12).contains(b)).unwrap_or(4);
     let mut out = a.clone();
     out["beats_per_bar"] = json!(bpb);
     if (off == 0.0 && shift == 0) || period <= 0.0 {

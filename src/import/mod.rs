@@ -609,6 +609,8 @@ mod tests {
 #[cfg(test)]
 pub fn library_test(tmp: &Path) {
     use crate::export::usb;
+    // The grid fixes (grid.rs) need the library database too: they run here, on a track of their own.
+    crate::grid::library_test(tmp);
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/import");
     // Audio files where the two libraries say they are (generated; names and folders as in the libraries).
     let music = tmp.join("import_music");

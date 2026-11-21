@@ -212,7 +212,10 @@ async fn get_track(P(tid): P<i64>) -> R {
         // What the stems said about the singing (vocals.rs): first vocal and the sung phrases, or null.
         t.insert("vocals".into(), vocals::load(tid).unwrap_or(Value::Null));
         // The grid as the deck will get it: the analysis grid plus the user's nudge.
+        let analysed = a.clone();
         let a = a.map(|a| analysis::user_grid(&a, &t));
+        // Half / double / bar line fixes: undo steps in the grid's history, and the other tempo when PULSE001 doubts it.
+        t.insert("grid_fix".into(), a.as_ref().zip(analysed.as_ref()).map(|(g, a)| crate::grid::status(tid, a, g)).unwrap_or(Value::Null));
         t.insert("grid".into(), a.as_ref().map(|a| json!({
             "bpm": a["bpm"], "first_beat_ms": a["first_beat_ms"], "period_ms": a["period_ms"],
             "downbeat_index": a["downbeat_index"], "beats_per_bar": a["beats_per_bar"], "duration_ms": a["duration_ms"]})).unwrap_or(Value::Null));
@@ -357,6 +360,15 @@ async fn put_cues(P(tid): P<i64>, Json(cues): Json<Vec<Value>>) -> R {
         track_or_404(tid)?;
         let hid = library::set_cues(tid, &cues)?;
         Ok(json!({"cues": library::cues(tid)?, "undo": hid}))
+    }).await
+}
+
+/// One-press grid fixes (grid.rs): {"fix": "double" | "halve" | "bar"}. One undo step each.
+async fn post_grid_fix(P(tid): P<i64>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let fix = crate::grid::Fix::from_name(b["fix"].as_str().unwrap_or("")).ok_or_else(|| anyhow::anyhow!("fix is double, halve or bar"))?;
+        Ok(json!({"undo": crate::grid::apply(tid, fix)?}))
     }).await
 }
 
@@ -837,6 +849,7 @@ pub fn router() -> Router {
         .route("/api/tracks/{tid}/stems/peaks", get(get_stem_peaks))
         .route("/api/tracks/{tid}/artwork", get(get_artwork))
         .route("/api/tracks/{tid}/cues", put(put_cues))
+        .route("/api/tracks/{tid}/grid", post(post_grid_fix))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
         .route("/api/import/libraries", get(import_libraries))
