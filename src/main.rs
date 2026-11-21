@@ -28,6 +28,7 @@ mod player;
 mod pulse;
 mod mood;
 mod needle;
+mod oscpilot;
 mod quality;
 mod roformer;
 mod server;
