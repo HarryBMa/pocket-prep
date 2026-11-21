@@ -451,6 +451,21 @@ pub fn deck001_layout_bytes(deck_host: Option<&str>) -> Vec<u8> {
     serde_json::to_vec_pretty(&deck001_layout(deck_host)).expect("JSON values always serialise")
 }
 
+/// The bare host in DKPRP's "Network address" setting, for destination A:
+/// `http://192.168.4.1:80/` → `192.168.4.1`, `deck001.local` → `deck001.local`. None when blank.
+pub fn host_from_address(address: &str) -> Option<String> {
+    let rest = address.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),                        // [fe80::1]:80
+        None if authority.matches(':').count() == 1 => authority.split(':').next().unwrap_or(""),
+        None => authority,                                                     // bare IPv6 or no port
+    };
+    (!host.is_empty()).then(|| host.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +607,20 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/DECK001.plt");
         std::fs::write(path, deck001_layout_bytes(host.as_deref())).unwrap();
         eprintln!("wrote {path}");
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::host_from_address as h;
+
+    #[test]
+    fn deck_address_setting_becomes_a_host() {
+        assert_eq!(h("http://192.168.4.1").as_deref(), Some("192.168.4.1"));
+        assert_eq!(h(" http://192.168.4.1:8080/update ").as_deref(), Some("192.168.4.1"));
+        assert_eq!(h("deck001.local").as_deref(), Some("deck001.local"));
+        assert_eq!(h("http://[fe80::1]:80/").as_deref(), Some("fe80::1"));
+        assert_eq!(h("").as_deref(), None);
+        assert_eq!(h("http://").as_deref(), None);
     }
 }
