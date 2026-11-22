@@ -7,7 +7,8 @@
 //! (tools/eval_mdjcue.py, 23 Nov) 18 of 23 such points are on a marked mix point (78 %), against 41 to 45 % for a
 //! drop or breakdown only MAP001 sees and 46 to 53 % for one only ClubCraft sees. MAP001's own confidence does not
 //! separate right from wrong (48 % at 0.5, 51 % at 0.8), so it is not used as the threshold. Also placed, by Harry's
-//! decision of 23 Nov: a start cue on the grid's first bar line of every track (`section:start`), and the outro start
+//! decision of 23 Nov: a start cue on every track (`section:start`: the grid's first bar line, or the bar line where
+//! the kick comes in after an intro without a beat, `start_point`), and the outro start
 //! of the analysis (`section:outro`: 68 % on a marked mix-out point, 31 cases, no second opinion). Nothing else is
 //! placed: vocal entries (about one in five on no mark, NEEDLE001), build, intro, cooldown and the mix points stay
 //! suggestions. When the free hot cue slots are too few, the start cue is kept first, then the agreed drops and
@@ -160,16 +161,44 @@ pub fn from_phrases(phrases: &[Phrase], rules: &Value) -> Vec<Suggestion> {
     out
 }
 
-/// The analysis' own cue points as hot-cue suggestions, the start first: a start cue on the first bar line of the
-/// grid `g` (on every track with a grid; in a beatless intro that is still the grid's first bar line, at or just
-/// after 0 s, not the first audible beat), then `auto_cues` (Drop, Breakdown, Outro). The start and the outro are
-/// `sure` (placed without asking).
+/// On a beatless intro the start cue goes on the last bar line at or before the first beat that carries a kick
+/// (Harry, 22 Nov). `true`: on that kick beat itself. The one place to change it.
+const START_ON_KICK_BEAT: bool = false;
+
+/// Where the start cue of a track goes, and why: (ms, "bar" | "kick" | "unclear").
+/// - "bar": the grid's first bar line. The kick is there from the start, or the analysis is from before this rule.
+/// - "kick": the intro has no beat (kicks on under a quarter of its beats, and no hats or percussion on the grid
+///   either), then eight beats in a row carry a kick: the cue is on the bar line of the grid `g` at or before the
+///   first of them (`START_ON_KICK_BEAT`).
+/// - "unclear": no clear run of kicks, or something beat-like before it: the grid's first bar line, as before.
+pub fn start_point(a: &Value, g: &Value) -> Option<(i64, &'static str)> {
+    let period = g["period_ms"].as_f64().filter(|p| *p > 0.0)?;
+    let first = g["first_beat_ms"].as_f64().unwrap_or(0.0);
+    let bpb = g["beats_per_bar"].as_f64().unwrap_or(4.0).max(1.0);
+    let down = g["downbeat_index"].as_f64().unwrap_or(0.0);
+    let bar = first + down * period;
+    let k = &a["kick_in"];
+    let Some(kick_ms) = k["first_kick_ms"].as_f64() else {
+        return Some((bar.round() as i64, if k.is_null() { "bar" } else { "unclear" }));
+    };
+    let beat = ((kick_ms - first) / period).round();
+    if first + beat * period <= bar + period / 2.0 {
+        return Some((bar.round() as i64, "bar"));
+    }
+    if k["kicks_before"].as_f64().unwrap_or(1.0) >= 0.25 || k["ticks_before"].as_f64().unwrap_or(1.0) >= 0.25 {
+        return Some((bar.round() as i64, "unclear"));
+    }
+    let beat = if START_ON_KICK_BEAT { beat } else { down + ((beat - down) / bpb).floor() * bpb };
+    Some(((first + beat * period).round() as i64, "kick"))
+}
+
+/// The analysis' own cue points as hot-cue suggestions, the start first: a start cue on every track with a grid
+/// (`start_point`: the grid's first bar line, or the bar line where the kick comes in after an intro without a beat), then
+/// `auto_cues` (Drop, Breakdown, Outro). The start and the outro are `sure` (placed without asking).
 pub fn from_analysis(a: &Value, g: &Value, rules: &Value) -> Vec<Suggestion> {
     let mut out = vec![];
-    let period = g["period_ms"].as_f64().unwrap_or(0.0);
-    if period > 0.0 && on(rules, "section:start") {
-        let first_bar = g["first_beat_ms"].as_f64().unwrap_or(0.0) + g["downbeat_index"].as_f64().unwrap_or(0.0) * period;
-        out.push(Suggestion { rule: "section:start".into(), start_ms: first_bar.round() as i64, confidence: None, label: "Start".into(), hot: true, sure: true });
+    if let Some((start_ms, _)) = start_point(a, g).filter(|_| on(rules, "section:start")) {
+        out.push(Suggestion { rule: "section:start".into(), start_ms, confidence: None, label: "Start".into(), hot: true, sure: true });
     }
     out.extend(a["auto_cues"].as_array().into_iter().flatten().filter_map(|q| {
         let label = q["label"].as_str().filter(|l| *l != "Start")?;
@@ -604,6 +633,28 @@ mod tests {
                    [("phrase:drop", 30_000, false), ("phrase:drop", 60_100, true), ("phrase:breakdown", 90_000, true), ("phrase:outro", 120_000, false)]);
     }
 
+    /// The start cue: on the first bar line when the beat is there from the start or the case is unclear, on the bar
+    /// line at or before the first kick beat (of the grid in use) after an intro that has no beat.
+    #[test]
+    fn start_cue_after_a_beatless_intro() {
+        let g = json!({"first_beat_ms": 120.0, "period_ms": 500.0, "downbeat_index": 1, "beats_per_bar": 4});
+        let with = |k: Value| start_point(&json!({"kick_in": k}), &g).unwrap();
+        // An analysis from before this rule, and kicks from the first bar on: the first bar line (620 ms).
+        assert_eq!(start_point(&json!({}), &g), Some((620, "bar")));
+        assert_eq!(with(json!({"first_kick_ms": 600.0, "kicks_before": 0.0, "ticks_before": 0.0})), (620, "bar"));
+        // A beatless intro, the kick in at 16.13 s (beat 32 of the grid, 16.12 s; bar lines are beats 1, 5, ... 29, 33):
+        // the bar line at or before it, 14.62 s. A kick that comes in on a bar line stays there.
+        assert_eq!(with(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.05, "ticks_before": 0.1})), (14_620, "kick"));
+        assert_eq!(with(json!({"first_kick_ms": 16_620.0, "kicks_before": 0.0, "ticks_before": 0.0})), (16_620, "kick"));
+        // Hats or stray kicks before it, or no run of kicks at all: not clear enough, the first bar line.
+        assert_eq!(with(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.05, "ticks_before": 0.6})), (620, "unclear"));
+        assert_eq!(with(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.4, "ticks_before": 0.0})), (620, "unclear"));
+        assert_eq!(with(json!({"first_kick_ms": null})), (620, "unclear"));
+        assert!(start_point(&json!({}), &json!({"period_ms": 0.0})).is_none());
+        let s = from_analysis(&json!({"kick_in": {"first_kick_ms": 16_130.0, "kicks_before": 0.0, "ticks_before": 0.0}, "auto_cues": [{"label": "Outro", "start_ms": 200_000.0}]}), &g, &default_rules());
+        assert_eq!(s.iter().map(|x| (x.rule.as_str(), x.start_ms, x.sure)).collect::<Vec<_>>(), [("section:start", 14_620, true), ("section:outro", 200_000, true)]);
+    }
+
     #[test]
     fn additions_are_checked() {
         let ok = json!({"format": "deck001-analysis", "version": 2, "min_reader": 1, "vocals": null, "cues": [
@@ -638,8 +689,9 @@ mod tests {
             let t = std::time::Instant::now();
             let phrases = map_phrases(&g, &audio).unwrap().unwrap_or_default();
             let s = tidy(from_phrases(&phrases, &default_rules()), &[], &[], g["period_ms"].as_f64().unwrap_or(0.0) / 2.0);
+            let start = start_point(&a, &g).map(|(ms, how)| json!({"ms": ms, "how": how}));
             std::fs::write(out.join(format!("{name}.suggest.json")), json!({"phrases": phrases.iter().map(Phrase::json).collect::<Vec<_>>(),
-                "suggestions": s.iter().map(Suggestion::json).collect::<Vec<_>>()}).to_string()).unwrap();
+                "suggestions": s.iter().map(Suggestion::json).collect::<Vec<_>>(), "start": start, "kick_in": a["kick_in"]}).to_string()).unwrap();
             eprintln!("{} phrases, {} suggestions in {:.1} s: {name}", phrases.len(), s.len(), t.elapsed().as_secs_f64());
         }
     }

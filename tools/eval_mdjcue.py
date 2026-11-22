@@ -114,11 +114,19 @@ def automatic(a):
     return [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown") and any(abs(s - p["start_ms"] / 1000.0) <= half for s in secs)]
 
 
-def automatic2(a):
-    """As placed since 23 Nov (Harry): the agreed drops and breakdowns, a start cue on the first bar line, and the
-    analysis' outro start; one per position (half a beat)."""
+def start_cue(a):
+    """(seconds, how): the start cue as suggest.rs places it (`start` in the suggest file: the first bar line, or the
+    bar line where the kick comes in after a beatless intro); the first bar line for files made before that rule."""
+    st = a.get("_suggest", {}).get("start")
+    return (st["ms"] / 1000.0, st["how"]) if st else (a["phrases"]["first_downbeat_ms"] / 1000.0, "bar")
+
+
+def automatic2(a, start_on_bar=False):
+    """As placed since 23 Nov (Harry): the agreed drops and breakdowns, a start cue, and the analysis' outro start;
+    one per position (half a beat). `start_on_bar`: the start cue on the grid's first bar line, as before the
+    beatless-intro rule."""
     half = a["period_ms"] / 2000.0
-    out = [a["phrases"]["first_downbeat_ms"] / 1000.0]
+    out = [a["phrases"]["first_downbeat_ms"] / 1000.0 if start_on_bar else start_cue(a)[0]]
     for t in automatic(a) + [c["start_ms"] / 1000.0 for c in a.get("auto_cues", []) if c["label"] == "Outro"]:
         if all(abs(t - x) > half for x in out):
             out.append(t)
@@ -126,7 +134,8 @@ def automatic2(a):
 
 
 RULES_IN = {
-    "2.2 automatic now: + start cue, + outro": automatic2,
+    "2.2 automatic now: start where the kick comes in": automatic2,
+    "2.2 automatic at ac22940: start on the bar line": lambda a: automatic2(a, True),
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
@@ -146,7 +155,8 @@ RULES_IN = {
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
-    "2.2 automatic now: + start cue, + outro": automatic2,
+    "2.2 automatic now: start where the kick comes in": automatic2,
+    "2.2 automatic at ac22940: start on the bar line": lambda a: automatic2(a, True),
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
@@ -236,6 +246,22 @@ def main():
         print()
         print("Placed without asking, over the whole track: %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two or more"
               % (sum(auto) / len(auto), statistics.median(auto), max(auto), sum(n == 0 for n in auto), len(auto), sum(n == 1 for n in auto), sum(n >= 2 for n in auto)))
+    # The start cue: where it went, on every track with audio (not only the ones that pass the check above).
+    how = {"bar": 0, "kick": 0, "unclear": 0}
+    moved = []
+    for name, _, a in tracks:
+        t, h = start_cue(a)
+        bar = a["phrases"]["first_downbeat_ms"] / 1000.0
+        if h == "kick" and t - bar < 0.01:
+            h = "bar"                      # the kick comes in inside the first bar: the cue is where it was
+        how[h] += 1
+        if h == "kick":
+            moved.append((t - bar, bar, t, round((t - bar) * 1000.0 / a["period_ms"]), name))
+    print()
+    print("Start cue on %d tracks: %d on the first bar line (the kick is there from the first bar), %d moved to the bar line where "
+          "the kick comes in after a beatless intro, %d unclear and left on the first bar line" % (len(tracks), how["bar"], how["kick"], how["unclear"]))
+    for d, bar, t, beats, name in sorted(moved):
+        print("  moved %5.1f s (%3d beats, %g bars): %6.2f s -> %6.2f s  %s" % (d, beats, beats / 4, bar, t, name))
     auto2 = [len(automatic2(a)) for _, a in good]
     if auto2:
         print("Placed without asking now (+ start cue, + outro): %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two, %d get three or more"
