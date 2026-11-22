@@ -11,6 +11,7 @@
 // ABI 1 and 2 functions are unchanged.
 #include "pulse_beat.h"
 #include "pulse_grid.h"
+#include "pulse_map.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -59,7 +60,7 @@ int pulse_analyze(const float* interleaved, std::size_t frames, int channels, in
 }
 
 // ── ABI 2 ───────────────────────────────────────────────────────────────────
-int pulse_abi_version(void) { return 3; }   // 3 since 16 Nov 2026 (pulse_grid_*); 2 and 1 still work
+int pulse_abi_version(void) { return 4; }   // 4 since 17 Nov 2026 (pulse_map_*); 3 = pulse_grid_*; 2 and 1 still work
 
 struct PulseOptionsC {
     int threads;            // 0 = cores - 1, at most 3; pass 1 when several analyses run at once
@@ -229,6 +230,31 @@ char* pulse_grid_analyze(const float* interleaved, std::size_t frames, int chann
         if (rate <= 0 || !PulseGrid::makeGrid(r, double(frames) / rate, f.grid, mo)) return nullptr;
         return dup(PulseGrid::write(f));
     } catch (...) { return nullptr; }
+}
+
+// MAP001 (task 1.2): the grid JSON with `phrases` from the phrase model and `phrases_source` "pulse" (whatever
+// phrases it had are replaced). weights_path: the MAP weights file (map001.pmw). NULL: not a valid grid, the
+// weights cannot be read, or the track has fewer than 2 bars. Free with pulse_grid_free. Not on an audio thread.
+char* pulse_map_analyze(const char* grid_json, const float* interleaved, std::size_t frames, int channels, int rate,
+                        const char* weights_path, int threads) {
+    try {
+        PulseGrid::File f;
+        PulseMap::Model m;
+        if (!grid_json || !weights_path || !PulseGrid::parse(grid_json, f, nullptr) || !PulseMap::load(weights_path, m)) return nullptr;
+        std::vector<PulseGrid::Phrase> ph = PulseMap::phrasesFromAudio(m, interleaved, frames, channels, rate, f.grid, std::max(1, threads));
+        if (ph.empty()) return nullptr;
+        f.hasPhrases = true;
+        f.phrases = std::move(ph);
+        f.phrasesSource = "pulse";
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+
+// The label a use site shows: the label if it is a known one, "other" if not, and "other" when confidence is
+// known (not NaN) and below threshold (threshold < 0: PulseMap::kShowConfidence). The result is a constant: do
+// NOT free it.
+const char* pulse_map_shown_label(const char* label, double confidence, double threshold) {
+    return PulseMap::shownLabel(label ? label : "", confidence, threshold < 0 ? PulseMap::kShowConfidence : threshold);
 }
 
 void pulse_grid_free(char* s) { std::free(s); }

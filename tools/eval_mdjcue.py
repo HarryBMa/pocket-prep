@@ -81,7 +81,29 @@ def first_core(a):
     return 0.0
 
 
+def phr(a, shown=True):
+    """MAP001's phrases (the suggest_folder tool): start times in s; `shown`: only those whose label is shown."""
+    return [p for p in a.get("_suggest", {}).get("phrases", []) if not shown or p["shown"] == p["label"]]
+
+
+def starts(ps):
+    return [p["start_ms"] / 1000.0 for p in ps]
+
+
+def sug(a, rules):
+    return [x["start_ms"] / 1000.0 for x in a.get("_suggest", {}).get("suggestions", []) if x["rule"] in rules or (rules == "phrase" and x["rule"].startswith("phrase:"))]
+
+
 RULES_IN = {
+    "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
+    "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
+    "MAP001: first phrase start after the first": lambda a: starts(phr(a, False))[1:2],
+    "MAP001: first two phrase starts": lambda a: starts(phr(a, False))[:2],
+    "MAP001: second and third phrase start": lambda a: starts(phr(a, False))[1:3],
+    "MAP001: first two shown phrase starts": lambda a: starts(phr(a))[:2],
+    "MAP001: every phrase start": lambda a: starts(phr(a, False)),
+    "MAP001: where the intro ends (first non-intro)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] != "intro"][:1],
+    "MAP001: first downbeat + where the intro ends": lambda a: [a["phrases"]["first_downbeat_ms"] / 1000.0] + [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] != "intro"][:1],
     "DKPRP mix_in_ms (ClubCraft planner)": lambda a: [a["mix_in_ms"] / 1000.0] if a.get("mix_in_ms") is not None else [],
     "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
     "baseline: first downbeat": lambda a: [a["phrases"]["first_downbeat_ms"] / 1000.0],
@@ -90,6 +112,12 @@ RULES_IN = {
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
+    "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
+    "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
+    "MAP001: outro start (any confidence)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] == "outro"][-1:],
+    "MAP001: last phrase start": lambda a: starts(phr(a, False))[-1:],
+    "MAP001: last two phrase starts": lambda a: starts(phr(a, False))[-2:],
+    "MAP001: every phrase start after the intro": lambda a: [t for t in starts(phr(a, False)) if t > first_core(a) + 1e-6],
     "DKPRP mix_out_ms (ClubCraft planner)": lambda a: [a["mix_out_ms"] / 1000.0] if a.get("mix_out_ms") is not None else [],
     "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
     "baseline: outro start": lambda a: [a["phrases"]["outro_start_ms"] / 1000.0] if a["phrases"].get("outro_start_ms") is not None else [],
@@ -123,8 +151,8 @@ def score(rules, label, tracks, tol_beats=None):
             refs += len(agreed)
             ref_hits += sum(1 for r in agreed if any(abs(t - r) <= tol for t in c))
         pct = lambda x, y: "%5.1f %%" % (100.0 * x / y) if y else "   -   "
-        out.append("  %-46s tracks %3d  with a candidate %3d  >=1 hit %s  precision %s (%d/%d)  recall %s (%d/%d)"
-                   % (name, n, have, pct(one_hit, n), pct(cand_hits, cands), cand_hits, cands, pct(ref_hits, refs), ref_hits, refs))
+        out.append("  %-46s tracks %3d  with a candidate %3d  per track %4.1f  >=1 hit %s  precision %s (%d/%d)  recall %s (%d/%d)"
+                   % (name, n, have, cands / n if n else 0, pct(one_hit, n), pct(cand_hits, cands), cand_hits, cands, pct(ref_hits, refs), ref_hits, refs))
     return out
 
 
@@ -135,7 +163,10 @@ def main():
         name = os.path.basename(f)[:-5]
         af = os.path.join(analysis, name + ".m4a.json")
         if os.path.exists(af):
-            tracks.append((name, json.load(open(f, encoding="utf-8")), json.load(open(af, encoding="utf-8"))))
+            a = json.load(open(af, encoding="utf-8"))
+            sf = os.path.join(analysis, name + ".m4a.suggest.json")
+            a["_suggest"] = json.load(open(sf, encoding="utf-8")) if os.path.exists(sf) else {}
+            tracks.append((name, json.load(open(f, encoding="utf-8")), a))
     print("%d tracks with audio and analysis" % len(tracks))
 
     # 1. Does the audio match the annotation? Marked cues should sit on beats, and mostly on bar starts.
@@ -163,6 +194,11 @@ def main():
           " the bar (DKPRP's bar line and the annotators' differ). All passing tracks are scored below."
           % (bar_agree, len(good), len(good) - bar_agree))
 
+    per = [len([p for p in phr(a) if p["label"] in ("drop", "breakdown")]) for _, a in good]
+    if per:
+        print()
+        print("2.2 default suggestions over the whole track (phrase:drop, phrase:breakdown; no stems here, so no vocal cues): "
+              "%.1f per track, median %d, most %d" % (sum(per) / len(per), statistics.median(per), max(per)))
     for title, beats in (("0.5 s", None), ("one beat", 1.0)):
         print("\nCue-in (mix in), tolerance %s:" % title)
         print("\n".join(score(RULES_IN, "IN", good, beats)))

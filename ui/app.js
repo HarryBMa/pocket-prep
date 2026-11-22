@@ -1259,7 +1259,8 @@ function renderDetail() {
       h("button", { class: "ghost small", title: "Name this cue", onclick: () => renameCue(c) }, "Name"),
       h("button", { class: "ghost small icon-btn", "aria-label": `Delete memory cue at ${fmtMs(c.start_ms)}`, title: "Delete",
                     onclick: () => removeMemory(c).catch(fail) }, icon("x", "ic sm"))))
-    : h("div", { class: "muted", style: "font-size:12px" }, "None"));
+    : h("div", { class: "muted", style: "font-size:12px" }, "None"),
+    suggestionList(t));
 
   // Stems: listen to one at a time through the same player (a dot per stem), or make them.
   const sj = jobFor(t.id, "stems");
@@ -1479,6 +1480,52 @@ async function saveField(key, value) {
     if (state.focus && key === "grid_ok_at") renderDetail();
     if (key === "beats_per_bar") { state.gridPending = null; await openTrack(state.current.id); }   // the grid itself changed: new bars, new lines
   } catch (e) { fail(e); }
+}
+// ── Suggested cues ───────────────────────────────────────────────────────────
+// The server proposes cues by rule (phrase starts from the phrase model, vocals starting after a gap when the track
+// has stems, mix in / out). They are listed apart from the track's cues, each with its rule; nothing is a cue
+// until it is confirmed. A hot-cue suggestion takes the lowest free pad, or is a memory cue when all eight are used.
+const RULE_NAMES = { mix_in: "Mix in", mix_out: "Mix out", vocal_in: "Vocals start after a gap", vocal_out: "Vocals stop before a gap",
+  "phrase:intro": "Intro", "phrase:build": "Build", "phrase:drop": "Drop", "phrase:breakdown": "Breakdown", "phrase:bridge": "Bridge",
+  "phrase:cooldown": "Cooldown", "phrase:outro": "Outro", "phrase:other": "Other phrase" };
+async function loadSuggestions(body) {
+  const t = state.current;
+  if (!t) return;
+  try {
+    state.suggestBusy = t.id; renderDetail();
+    const r = await api(`/api/tracks/${t.id}/suggestions`, body ? { body } : {});
+    state.suggest = { id: t.id, ...r };
+    if (r.cues) state.current.cues = r.cues;
+    if (body?.confirm) toast(r.as_memory ? `${r.added} cue${r.added === 1 ? "" : "s"} added; ${r.as_memory} as memory cue${r.as_memory === 1 ? "" : "s"}: all eight hot cues are used`
+                                         : `${r.added} cue${r.added === 1 ? "" : "s"} added`, r.undo);
+  } catch (e) { fail(e); } finally { state.suggestBusy = null; renderDetail(); }
+}
+async function saveCueRule(key, value) {
+  const rules = { ...(state.suggest?.rules || {}), [key]: value };
+  try { await api("/api/settings", { method: "PUT", body: { cue_rules: rules } }); await loadSuggestions(); } catch (e) { fail(e); }
+}
+function suggestionList(t) {
+  const s = state.suggest?.id === t.id ? state.suggest : null, busy = state.suggestBusy === t.id;
+  const pick = (x) => ({ rule: x.rule, start_ms: x.start_ms });
+  const head = secH("Suggested cues", h("span", { class: "spacer" }),
+    s?.suggestions.length ? h("button", { class: "ghost small", title: "Make every suggestion below a cue (one undo)", onclick: () => loadSuggestions({ confirm: [] }) }, "Confirm all") : null,
+    h("button", { class: "ghost small", disabled: busy || !t.analysed_at, title: t.analysed_at ? "Look for cue points by the rules below. Nothing is added until you confirm it" : "Analyse the track first",
+                  onclick: () => loadSuggestions() }, busy ? "Looking…" : s ? "Look again" : "Suggest cues"));
+  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "Phrase starts, vocals starting after a gap (with stems), mix in and out. You confirm each one."));
+  const rows = s.suggestions.map((x) => h("div", { class: "mem-row" },
+    h("span", { class: "m", title: x.hot ? (s.free_hot_slots ? "Becomes a hot cue" : "All eight hot cues are used: becomes a memory cue") : "Becomes a memory cue" }, x.hot && s.free_hot_slots ? "H" : "M"),
+    h("span", { class: "t" }, fmtMs(x.start_ms), h("span", { class: "muted" }, ` · ${RULE_NAMES[x.rule] || x.rule}${x.confidence != null ? ` · ${Math.round(x.confidence * 100)} %` : ""}`)),
+    h("button", { class: "ghost small", onclick: () => { player.currentTime = x.start_ms / 1000; } }, "Jump"),
+    h("button", { class: "ghost small", title: "Make this a cue", onclick: () => loadSuggestions({ confirm: [pick(x)] }) }, "Confirm"),
+    h("button", { class: "ghost small icon-btn", "aria-label": `Reject the suggestion at ${fmtMs(x.start_ms)}`, title: "Reject: don't offer this one again", onclick: () => loadSuggestions({ reject: [pick(x)] }) }, icon("x", "ic sm"))));
+  const rules = h("div", { class: "muted", style: "font-size:12px; display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px" },
+    ...Object.keys(RULE_NAMES).map((k) => h("label", {}, h("input", { type: "checkbox", checked: !!s.rules[k], onchange: (e) => saveCueRule(k, e.target.checked) }), ` ${RULE_NAMES[k]}`)),
+    h("label", { title: "How long the vocals must have been silent before a start counts" }, "Gap ",
+      h("input", { type: "number", min: 1, max: 16, step: 1, value: s.rules.vocal_gap_bars, style: "width:3.5em", onchange: (e) => saveCueRule("vocal_gap_bars", +e.target.value || 2) }), " bars"),
+    h("button", { class: "ghost small", title: "Offer the rejected suggestions again", onclick: () => loadSuggestions({ reset: true }) }, "Offer rejected again"));
+  return h("div", { class: "mem" }, head,
+    rows.length ? rows : h("div", { class: "muted", style: "font-size:12px" }, t.stem_files?.length ? "Nothing to suggest by the rules that are on" : "Nothing to suggest by the rules that are on (vocal cues need stems)"),
+    rules);
 }
 // All cue edits go through one PUT of the whole list. A user edit makes every remaining
 // cue a "user" cue, so re-analysis keeps them.

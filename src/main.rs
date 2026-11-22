@@ -28,13 +28,16 @@ mod models;
 mod player;
 mod pulse;
 mod pulse_grid;
+mod pulse_map;
 mod mood;
 mod needle;
+mod needle_vad;
 mod quality;
 mod roformer;
 mod server;
 mod sets;
 mod stems;
+mod suggest;
 mod transitions;
 mod vocals;
 #[cfg(test)]

@@ -6,6 +6,7 @@
 //   stereo PCM (any rate) -> mono 22.05 kHz -> 128-band log-mel, 50 frames/s (Beat This!'s front end)
 //   -> network (Conv2D / ReLU / add / 2x nearest upsample) -> beat and downbeat logits per frame
 //   -> grid: tempo + phase line through the beat peaks (no tempo range cap) -> bar line from the downbeats
+#include <atomic>
 #include <cstddef>
 #include <vector>
 
@@ -35,6 +36,8 @@ struct Result {
     double phaseShift = 0;         //   what was added to firstBeatSeconds (0 when the track was left alone)
     double analysedSeconds = 0;    // audio actually run through the network
     std::vector<float> beatLogit, downLogit;   // per 20-ms frame (diagnostics / tests)
+    bool cancelled = false;        // Options::cancel became true: analyze() stopped early. Nothing else in the
+                                   // result is filled (ok = false, no logits): do not use or cache it
 };
 
 struct Options {
@@ -43,6 +46,13 @@ struct Options {
                               // the whole track; tracks shorter than maxSeconds + 30 s are analysed whole
     bool doubleTimeRule = true;   // halve a grid whose every other beat is weak (see fitGrid)
     bool refinePhase = false;     // after the grid fit, move the grid onto the drum hits (see phaseFit)
+    // Optional stop flag, owned by the caller (it must outlive the call). nullptr: never checked, the analysis
+    // is exactly as without it. When it reads true, analyze() stops at the next check and returns a Result
+    // with cancelled = true and nothing else filled. Checked with a relaxed atomic load (no lock, no
+    // allocation): before the start, per 16,384-sample resampler block, per 256-frame log-mel block, before
+    // each 10.24-s network chunk, and before the grid fit. The grid fit itself is not interrupted. A flag
+    // that turns true after the last check has no effect: the result is then complete and valid.
+    const std::atomic<bool>* cancel = nullptr;
 };
 
 // Whole-track analysis of interleaved float stereo (or mono with channels = 1). integerSnapBpm > 0: a fitted

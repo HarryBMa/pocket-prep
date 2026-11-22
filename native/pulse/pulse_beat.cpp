@@ -32,10 +32,16 @@ constexpr double kDoubleTimeParity = 0.75;   // see fitGrid
 // An exception in a worker (e.g. std::bad_alloc) stops the remaining work and is rethrown on the calling
 // thread after the join, so the caller's try / catch sees it (an exception leaving a std::thread would
 // terminate the firmware instead).
+// Options::cancel: analyze() puts the caller's flag here for its own thread; parallelFor reads it once on that
+// thread and hands it to its workers, which stop taking new items when it is true (a relaxed load: no lock, no
+// allocation). nullptr everywhere else, so the building blocks called on their own never look at a flag.
+thread_local const std::atomic<bool>* tCancel = nullptr;
+inline bool stopAsked(const std::atomic<bool>* c) { return c && c->load(std::memory_order_relaxed); }
 template <class F>
 void parallelFor(int n, int threads, F&& f) {
+    const std::atomic<bool>* const cancel = tCancel;
     if (threads <= 1 || n < 2) {
-        for (int i = 0; i < n; ++i) f(i);
+        for (int i = 0; i < n && !stopAsked(cancel); ++i) f(i);
         return;
     }
     std::atomic<int> next{0};
@@ -46,7 +52,7 @@ void parallelFor(int n, int threads, F&& f) {
         setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 10);
 #endif
         try {
-            for (int i; (i = next.fetch_add(1)) < n;) f(i);
+            for (int i; !stopAsked(cancel) && (i = next.fetch_add(1)) < n;) f(i);
         } catch (...) {
             next.store(n);
             std::lock_guard<std::mutex> lock(failureMutex);
@@ -59,7 +65,7 @@ void parallelFor(int n, int threads, F&& f) {
         for (int t = 0; t < std::min(threads, n); ++t) pool.emplace_back(work);
     } catch (...) {                       // no more threads available: the ones started finish the work,
         if (pool.empty())                 // or this thread does (at its own priority)
-            for (int i; (i = next.fetch_add(1)) < n;) f(i);
+            for (int i; !stopAsked(cancel) && (i = next.fetch_add(1)) < n;) f(i);
     }
     for (auto& t : pool) t.join();
     if (failure) std::rethrow_exception(failure);
@@ -574,6 +580,9 @@ void network(const std::vector<float>& mel, int n, std::vector<float>& beat, std
     for (int a = 0; a + kChunk <= W; a += kChunkHop) starts.push_back(a);
     std::vector<std::vector<float>> ys(starts.size());            // the passes are independent: in parallel
     parallelFor(int(starts.size()), threads, [&](int i) { pass(x.data() + starts[std::size_t(i)], W, ys[std::size_t(i)]); });
+    if (tCancel)                                                   // Options::cancel: a chunk that was skipped is empty
+        for (const auto& yy : ys)
+            if (yy.empty()) { beat.clear(); down.clear(); return; }
     for (std::size_t i = 0; i < starts.size(); ++i) {
         const int a = starts[i];
         const auto& yy = ys[i];
@@ -596,6 +605,16 @@ Result analyze(const float* pcm, std::size_t frames, int channels, int sampleRat
                Options opt) {
     Result r;
     if (!pcm || frames == 0 || channels < 1 || sampleRate <= 0) return r;
+    // Options::cancel. A stage that was cut short leaves partial data behind, so every stage is followed by a
+    // check and a cancelled analysis returns an empty Result with only `cancelled` set.
+    struct CancelScope {
+        const std::atomic<bool>* before;
+        explicit CancelScope(const std::atomic<bool>* c) : before(tCancel) { tCancel = c; }
+        ~CancelScope() { tCancel = before; }
+    } cancelScope(opt.cancel);
+    const auto stopped = [&] { return stopAsked(opt.cancel); };
+    const auto cancelledResult = [] { Result c; c.cancelled = true; return c; };
+    if (stopped()) return cancelledResult();
     int threads = opt.threads;
     if (threads <= 0) threads = std::clamp(int(std::thread::hardware_concurrency()) - 1, 1, 3);
     const double seconds = double(frames) / sampleRate;
@@ -624,22 +643,28 @@ Result analyze(const float* pcm, std::size_t frames, int channels, int sampleRat
         if (f1 - f0 < 64) continue;
         const std::size_t s0 = std::size_t(std::llround(double(f0) * kHop / kSampleRate * sampleRate));
         const std::size_t s1 = std::min(frames, std::size_t(std::llround(double(f1) * kHop / kSampleRate * sampleRate)));
+        if (stopped()) return cancelledResult();
         std::vector<float> mono(s1 - s0);
         for (std::size_t i = s0; i < s1; ++i) {
+            if ((i & 0xFFFFF) == 0 && stopped()) return cancelledResult();   // every 2^20 frames (about 22 s)
             double v = 0;
             for (int c = 0; c < channels; ++c) v += pcm[i * channels + c];
             mono[i - s0] = float(v / channels);
         }
         const auto x = resampleTo22050(mono, sampleRate, threads);
+        if (stopped()) return cancelledResult();
         if (opt.refinePhase) {
             onsets.push_back(onsetFunction(x, threads));
+            if (stopped()) return cancelledResult();
             onsetStart.push_back(double(f0) / kFps);
             onsetCut.push_back({f0 > 0 ? 0.25 : 0.0, f1 < n ? 0.25 : 0.0});
         }
         int m = 0;
         const auto mel = logMel(x, m, threads);
+        if (stopped()) return cancelledResult();
         std::vector<float> bl, dl;
         network(mel, m, bl, dl, threads);
+        if (stopped() || bl.size() != std::size_t(m)) return cancelledResult();   // no logits: a chunk was skipped
         // the first / last 2 s of a cut window have no context on one side: keep only its inner part
         // (except at the track's own start and end)
         const int edge = 2 * kFps;
@@ -651,6 +676,7 @@ Result analyze(const float* pcm, std::size_t frames, int channels, int sampleRat
         r.analysedSeconds += double(m) / kFps;
     }
 
+    if (stopped()) return cancelledResult();
     fitGrid(r, integerSnapBpm, opt.doubleTimeRule);
     if (opt.refinePhase && r.ok && r.steady) {
         std::vector<double> d, h;

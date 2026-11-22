@@ -74,7 +74,7 @@ fn set_simple(g: &mut Value, period: f64, first: f64, down: i64, bpb: i64, durat
 
 /// The 0.1 object for the grid the app has now (`a` = `analysis::user_grid`'s result). No file path or size: those
 /// belong to the stick's copy.
-fn from_analysis(a: &Value) -> Option<Value> {
+pub(crate) fn from_analysis(a: &Value) -> Option<Value> {
     let period = a["period_ms"].as_f64().filter(|p| *p > 0.0)?;
     let pulse = a["grid_source"] == "pulse";
     let doubt = |k: &str| if pulse { a["pulse"][k].clone() } else { Value::Null };

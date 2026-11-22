@@ -363,6 +363,38 @@ async fn put_cues(P(tid): P<i64>, Json(cues): Json<Vec<Value>>) -> R {
     }).await
 }
 
+/// Suggested cues for a track (suggest.rs): runs the phrase model, and the vocal stage when the track has stems.
+async fn get_suggestions(P(tid): P<i64>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        Ok(crate::suggest::list_json(tid)?)
+    }).await
+}
+
+/// `{"confirm": [{rule, start_ms}, ...]}` (an empty list = all of them), `{"reject": [...]}` or `{"reset": true}`
+/// (offer the rejected ones again). Returns the suggestions that are left, the track's cues and, for a confirm,
+/// the undo id and how many hot-cue suggestions became memory cues because the slots were full.
+async fn post_suggestions(P(tid): P<i64>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let list = |k: &str| b[k].as_array().cloned();
+        let mut out = json!({});
+        if let Some(which) = list("confirm") {
+            out = crate::suggest::confirm(tid, &which)?;
+        } else if let Some(which) = list("reject") {
+            out["rejected"] = json!(crate::suggest::reject(tid, &which)?);
+        } else if b["reset"] == json!(true) {
+            crate::suggest::reset(tid)?;
+        }
+        out["cues"] = json!(library::cues(tid)?);
+        let rest = crate::suggest::list_json(tid)?;
+        for (k, v) in rest.as_object().into_iter().flatten() {
+            out[k] = v.clone();
+        }
+        Ok(out)
+    }).await
+}
+
 /// One-press grid fixes (grid.rs): {"fix": "double" | "halve" | "bar"}. One undo step each.
 async fn post_grid_fix(P(tid): P<i64>, Json(b): Json<Value>) -> R {
     blocking(move || {
@@ -850,6 +882,7 @@ pub fn router() -> Router {
         .route("/api/tracks/{tid}/artwork", get(get_artwork))
         .route("/api/tracks/{tid}/cues", put(put_cues))
         .route("/api/tracks/{tid}/grid", post(post_grid_fix))
+        .route("/api/tracks/{tid}/suggestions", get(get_suggestions).post(post_suggestions))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
         .route("/api/import/libraries", get(import_libraries))
