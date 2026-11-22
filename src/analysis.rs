@@ -574,11 +574,15 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
         c.execute("UPDATE tracks SET grid_source=?, grid_disagreement=?, tempo_doubt=?, bar_doubt=? WHERE id=?",
                   params![a["grid_source"].as_str(), dis, a["pulse"]["tempo_doubt"].as_f64(), a["pulse"]["bar_doubt"].as_f64(), track_id])?;
         mood::refresh(c)?;
-        // No cue is placed here (Harry, 22 Nov: nothing becomes a cue without a confirm). The analysis' own points
-        // (`auto_cues`: start, first drop, breakdown, outro) are offered as suggestions (suggest.rs). Cues an earlier
-        // analysis placed (`auto` = 1) stay as they are, also through a re-analysis.
+        // No cue is placed here. The analysis' own points (`auto_cues`: start, first drop, breakdown, outro) are
+        // offered as suggestions (suggest.rs). Cues an earlier analysis placed (`auto` = 1) stay as they are, also
+        // through a re-analysis.
         Ok(())
     })?;
+    // The cue points measured to be accurate are placed now, once per track (suggest.rs); the others are suggestions.
+    if let Err(e) = crate::suggest::auto_place(track_id, Some(&audio)) {
+        eprintln!("automatic cues for track {track_id}: {e:#}");
+    }
     progress(1.0, "Done");
     Ok(a)
 }

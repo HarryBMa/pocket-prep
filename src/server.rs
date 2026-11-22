@@ -583,6 +583,19 @@ async fn prepare(Json(b): Json<Value>) -> R {
             .is_some_and(|p| crate::convert::state(id(r), std::path::Path::new(p))["deck_problem"].is_string())).map(|r| id(r)).collect();
         let a = queue_analysis(&analyse);
         let s = if stems.is_empty() { vec![] } else { queue_stems(&stems)? };
+        // Tracks analysed before automatic cues existed get theirs here (once per track; new analyses do it themselves).
+        let analysed: Vec<i64> = rows.iter().filter(|r| !r["analysed_at"].is_null()).map(|r| id(r)).collect();
+        if !analysed.is_empty() && !jobs::listing().iter().any(|j| j.kind == "auto_cues" && matches!(j.status.as_str(), "queued" | "running")) {
+            jobs::submit("auto_cues", "Automatic cues", "cpu", None, move |h| {
+                let mut placed = 0;
+                for (i, tid) in analysed.iter().enumerate() {
+                    if h.cancelled() { break }
+                    h.progress(i as f64 / analysed.len() as f64, &title_of(*tid));
+                    placed += crate::suggest::auto_place(*tid, None).unwrap_or(0);
+                }
+                Ok(Some(json!({"placed": placed})))
+            });
+        }
         let c: Vec<i64> = convert.iter().filter(|t| !jobs::pending_for(**t, "convert")).map(|&tid| {
             jobs::submit("convert", &format!("Convert for the deck: {}", title_of(tid)), "cpu", Some(tid), move |h| {
                 let out = crate::convert::convert(tid, &|f, m| h.progress(f, m), &|| h.cancelled())?;

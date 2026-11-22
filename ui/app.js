@@ -1509,10 +1509,9 @@ function suggestionList(t) {
   const s = state.suggest?.id === t.id ? state.suggest : null, busy = state.suggestBusy === t.id;
   const pick = (x) => ({ rule: x.rule, start_ms: x.start_ms });
   const head = secH("Suggested cues", h("span", { class: "spacer" }),
-    s?.suggestions.length ? h("button", { class: "ghost small", title: "Make every suggestion below a cue (one undo)", onclick: () => loadSuggestions({ confirm: [] }) }, "Confirm all") : null,
     h("button", { class: "ghost small", disabled: busy || !t.analysed_at, title: t.analysed_at ? "Look for cue points by the rules below. Nothing is added until you confirm it" : "Analyse the track first",
                   onclick: () => loadSuggestions() }, busy ? "Looking…" : s ? "Look again" : "Suggest cues"));
-  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "Phrase starts, vocals starting after a gap (with stems), mix in and out. You confirm each one."));
+  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "Accurate drops and breakdowns are placed as hot cues by themselves. Other phrase starts and vocals starting after a gap (with stems) are offered here; you confirm each one."));
   const rows = s.suggestions.map((x) => h("div", { class: "mem-row" },
     h("span", { class: "m", title: x.hot ? (s.free_hot_slots ? "Becomes a hot cue" : "All eight hot cues are used: becomes a memory cue") : "Becomes a memory cue" }, x.hot && s.free_hot_slots ? "H" : "M"),
     h("span", { class: "t" }, fmtMs(x.start_ms), h("span", { class: "muted" }, ` · ${RULE_NAMES[x.rule] || x.rule}${x.confidence != null ? ` · ${Math.round(x.confidence * 100)} %` : ""}`)),
@@ -1520,6 +1519,8 @@ function suggestionList(t) {
     h("button", { class: "ghost small", title: "Make this a cue", onclick: () => loadSuggestions({ confirm: [pick(x)] }) }, "Confirm"),
     h("button", { class: "ghost small icon-btn", "aria-label": `Reject the suggestion at ${fmtMs(x.start_ms)}`, title: "Reject: don't offer this one again", onclick: () => loadSuggestions({ reject: [pick(x)] }) }, icon("x", "ic sm"))));
   const rules = h("div", { class: "muted", style: "font-size:12px; display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px" },
+    h("label", { title: "Drops and breakdowns that both analyses put in the same place become hot cues by themselves, once per track, on tracks you haven't set cues on. Everything else waits here for you." },
+      h("input", { type: "checkbox", checked: s.rules.auto_place !== false, onchange: (e) => saveCueRule("auto_place", e.target.checked) }), " Place accurate cues by themselves"),
     ...Object.keys(RULE_NAMES).map((k) => h("label", {}, h("input", { type: "checkbox", checked: !!s.rules[k], onchange: (e) => saveCueRule(k, e.target.checked) }), ` ${RULE_NAMES[k]}`)),
     h("label", { title: "How long the vocals must have been silent before a start counts" }, "Gap ",
       h("input", { type: "number", min: 1, max: 16, step: 1, value: s.rules.vocal_gap_bars, style: "width:3.5em", onchange: (e) => saveCueRule("vocal_gap_bars", +e.target.value || 2) }), " bars"),

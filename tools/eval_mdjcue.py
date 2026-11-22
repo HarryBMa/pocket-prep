@@ -106,7 +106,16 @@ def confirm_all(a):
     return sorted(out)
 
 
+def automatic(a):
+    """What is placed without asking: a shown drop or breakdown start of MAP001 with a ClubCraft section start
+    within half a beat (suggest.rs, mark_sure)."""
+    half = a["period_ms"] / 2000.0
+    secs = [s["start_ms"] / 1000.0 for s in a.get("sections", [])]
+    return [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown") and any(abs(s - p["start_ms"] / 1000.0) <= half for s in secs)]
+
+
 RULES_IN = {
+    "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
     "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
@@ -125,6 +134,7 @@ RULES_IN = {
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
+    "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
     "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
@@ -208,6 +218,11 @@ def main():
           " the bar (DKPRP's bar line and the annotators' differ). All passing tracks are scored below."
           % (bar_agree, len(good), len(good) - bar_agree))
 
+    auto = [len(automatic(a)) for _, a in good]
+    if auto:
+        print()
+        print("Placed without asking, over the whole track: %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two or more"
+              % (sum(auto) / len(auto), statistics.median(auto), max(auto), sum(n == 0 for n in auto), len(auto), sum(n == 1 for n in auto), sum(n >= 2 for n in auto)))
     per = [len(confirm_all(a)) for _, a in good]
     old = [len(a.get("auto_cues", [])) for _, a in good]
     if per:

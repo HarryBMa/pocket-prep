@@ -1,5 +1,14 @@
-//! Suggested cues (task 2.2, wishlist 2): DKPRP proposes cues by rule, the DJ confirms or rejects each one, and a
-//! confirmed one is a normal cue (a rekordbox hot or memory cue on the stick) that remembers its rule.
+//! Automatic and suggested cues (task 2.2, wishlist 2). Cue points come from rules; the ones measured to be
+//! accurate are placed as hot cues without asking (Harry, 23 Nov), the rest are suggestions the DJ confirms or
+//! rejects. Either way the result is a normal cue (a rekordbox hot or memory cue on the stick) that remembers its rule.
+//!
+//! **What is placed by itself** (`sure`): the start of a drop or a breakdown that both analyses put in the same
+//! place: MAP001 shows the phrase, and ClubCraft has a section starting within half a beat of it. On M-DJCUE
+//! (tools/eval_mdjcue.py, 23 Nov) 18 of 23 such points are on a marked mix point (78 %), against 41 to 45 % for a
+//! drop or breakdown only MAP001 sees and 46 to 53 % for one only ClubCraft sees. MAP001's own confidence does not
+//! separate right from wrong (48 % at 0.5, 51 % at 0.8), so it is not used as the threshold. Nothing else is placed:
+//! vocal entries (about one in five on no mark, NEEDLE001), the track's start (4 %), the outro (too few cases where
+//! both agree), build, intro, cooldown and the mix points stay suggestions.
 //!
 //! Where the suggestions come from:
 //! - **Phrases**: MAP001, PULSE001's phrase model (`pulse_map`, the deck's own code), on the track's grid. A phrase
@@ -18,10 +27,13 @@
 //! Rules (Settings, `cue_rules`): each rule name of contract 0.2 on or off, and the gap in bars. `phrase:cooldown`
 //! is off unless switched on (Harry).
 //!
-//! Nothing becomes a cue without a confirm. The DJ's own cues are never moved, replaced or renumbered: a confirmed
+//! The DJ's own cues are never moved, replaced or renumbered. Automatic cues are placed once per track, in time
+//! order into the free hot cue slots (lowest first), and only on a track that has no cue the DJ set, edited,
+//! confirmed or imported: a track the DJ has worked on is left alone and gets suggestions only. A confirmed
 //! suggestion takes the lowest free hot cue slot, or becomes a memory cue when all eight are taken or the rule is a
-//! memory-cue rule. A confirmed cue is kept like the DJ's own (an import never replaces it) and carries
-//! `source = "auto:<rule>"`, which the export's tags turn into contract 0.2's `source: "auto"`, `rule`.
+//! memory-cue rule. Both carry `source = "auto:<rule>"`, which the export's tags turn into contract 0.2's
+//! `source: "auto"`, `rule`. An automatic cue has `auto` = 1 until the DJ edits the track's cues; a confirmed one
+//! is kept like the DJ's own (`auto` = 0: an import never replaces it).
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -88,11 +100,13 @@ pub struct Suggestion {
     pub confidence: Option<f64>,
     pub label: String,
     pub hot: bool,
+    /// Accurate enough to be placed without asking (`mark_sure`).
+    pub sure: bool,
 }
 
 impl Suggestion {
     fn json(&self) -> Value {
-        json!({"rule": self.rule, "start_ms": self.start_ms, "confidence": self.confidence, "label": self.label, "hot": self.hot})
+        json!({"rule": self.rule, "start_ms": self.start_ms, "confidence": self.confidence, "label": self.label, "hot": self.hot, "sure": self.sure})
     }
 }
 
@@ -104,6 +118,8 @@ pub fn default_rules() -> Value {
         "phrase:cooldown": false, "phrase:outro": false, "phrase:other": false,
         "section:start": true, "section:drop": true, "section:breakdown": true, "section:outro": true,
         "vocal_in": true, "vocal_out": false, "vocal_gap_bars": 2,
+        // Place the cue points measured to be accurate without asking (the global off switch of 0.2 §3).
+        "auto_place": true,
     })
 }
 
@@ -124,18 +140,18 @@ pub fn from_phrases(phrases: &[Phrase], rules: &Value) -> Vec<Suggestion> {
     // where a DJ has the next thing to mix on). Mix out: where the outro starts.
     if on(rules, "mix_in") {
         if let Some(p) = shown.iter().find(|p| phrases.first().is_some_and(|f| p.start_ms > f.start_ms + 1.0)) {
-            out.push(Suggestion { rule: "mix_in".into(), start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: "Mix in".into(), hot: false });
+            out.push(Suggestion { rule: "mix_in".into(), start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: "Mix in".into(), hot: false, sure: false });
         }
     }
     if on(rules, "mix_out") {
         if let Some(p) = shown.iter().rev().find(|p| p.label == "outro") {
-            out.push(Suggestion { rule: "mix_out".into(), start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: "Mix out".into(), hot: false });
+            out.push(Suggestion { rule: "mix_out".into(), start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: "Mix out".into(), hot: false, sure: false });
         }
     }
     for p in &shown {
         let rule = format!("phrase:{}", p.label);
         if on(rules, &rule) {
-            out.push(Suggestion { rule, start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: title(&p.label), hot: true });
+            out.push(Suggestion { rule, start_ms: p.start_ms.round() as i64, confidence: p.confidence, label: title(&p.label), hot: true, sure: false });
         }
     }
     out
@@ -146,7 +162,7 @@ pub fn from_analysis(a: &Value, rules: &Value) -> Vec<Suggestion> {
     a["auto_cues"].as_array().into_iter().flatten().filter_map(|q| {
         let label = q["label"].as_str()?;
         let rule = format!("section:{}", label.to_lowercase());
-        on(rules, &rule).then(|| Suggestion { rule, start_ms: q["start_ms"].as_f64().unwrap_or(0.0).round() as i64, confidence: None, label: label.to_string(), hot: true })
+        on(rules, &rule).then(|| Suggestion { rule, start_ms: q["start_ms"].as_f64().unwrap_or(0.0).round() as i64, confidence: None, label: label.to_string(), hot: true, sure: false })
     }).collect()
 }
 
@@ -158,13 +174,25 @@ pub fn from_entries(entries: &[Value], g: &Value, rules: &Value) -> Vec<Suggesti
     for e in entries {
         let c = e["confidence"].as_f64();
         if let Some(t) = e["in_ms"].as_f64().filter(|_| on(rules, "vocal_in")) {
-            out.push(Suggestion { rule: "vocal_in".into(), start_ms: snap(t), confidence: c, label: "Vocal in".into(), hot: false });
+            out.push(Suggestion { rule: "vocal_in".into(), start_ms: snap(t), confidence: c, label: "Vocal in".into(), hot: false, sure: false });
         }
         if let Some(t) = e["out_ms"].as_f64().filter(|_| on(rules, "vocal_out")) {
-            out.push(Suggestion { rule: "vocal_out".into(), start_ms: snap(t), confidence: c, label: "Vocal out".into(), hot: false });
+            out.push(Suggestion { rule: "vocal_out".into(), start_ms: snap(t), confidence: c, label: "Vocal out".into(), hot: false, sure: false });
         }
     }
     out
+}
+
+/// The rules whose points are placed without asking when both analyses agree on the position.
+const SURE_RULES: [&str; 2] = ["phrase:drop", "phrase:breakdown"];
+
+/// Marks the suggestions accurate enough to place by themselves: a drop or breakdown start of MAP001 with a section
+/// start of the analysis (`a["sections"]`, ClubCraft) within half a beat. See the module text for the numbers.
+pub fn mark_sure(all: &mut [Suggestion], a: &Value, half_beat_ms: f64) {
+    let starts: Vec<f64> = a["sections"].as_array().into_iter().flatten().filter_map(|s| s["start_ms"].as_f64()).collect();
+    for s in all.iter_mut().filter(|s| SURE_RULES.contains(&s.rule.as_str())) {
+        s.sure = starts.iter().any(|t| (t - s.start_ms as f64).abs() <= half_beat_ms.max(1.0));
+    }
 }
 
 /// In time order, one per position: where two rules meet within half a beat the first in the list stays (mix points,
@@ -220,6 +248,11 @@ fn stems_model_name(row: &db::Row) -> &'static str {
 /// Runs the models for a track and keeps what they found: MAP001's phrases, and (with stems) the vocal stage's
 /// `vocals` object and entries. Made again only when the grid, the gap or the stems changed.
 pub fn compute(track_id: i64) -> Result<Value> {
+    compute_with(track_id, None)
+}
+
+/// `audio`: the track's decoded audio when the caller has it (the analysis), so it is not decoded a second time.
+pub fn compute_with(track_id: i64, audio: Option<&clubcraft_audio::AudioBuffer>) -> Result<Value> {
     let t = db::track(track_id)?.ok_or_else(|| anyhow!("unknown track"))?;
     let a = analysis::load_analysis(track_id).ok_or_else(|| anyhow!("Analyse the track first"))?;
     let g = analysis::user_grid(&a, &t);
@@ -230,9 +263,10 @@ pub fn compute(track_id: i64) -> Result<Value> {
     if c["key"] == key {
         return Ok(c);
     }
-    let audio = clubcraft_audio::decode::decode_native(std::path::Path::new(t["path"].as_str().unwrap_or("")))?;
-    let phrases = map_phrases(&g, &audio)?.unwrap_or_default();
-    drop(audio);
+    let phrases = match audio {
+        Some(audio) => map_phrases(&g, audio)?,
+        None => map_phrases(&g, &clubcraft_audio::decode::decode_native(std::path::Path::new(t["path"].as_str().unwrap_or("")))?)?,
+    }.unwrap_or_default();
     c["phrases"] = json!(phrases.iter().map(Phrase::json).collect::<Vec<_>>());
     c["vocals"] = Value::Null;
     c["entries"] = json!([]);
@@ -277,14 +311,70 @@ pub fn list(track_id: i64) -> Result<Vec<Suggestion>> {
     let phrases: Vec<Phrase> = c["phrases"].as_array().into_iter().flatten().filter_map(|p| Some(Phrase {
         start_ms: p["start_ms"].as_f64()?, end_ms: p["end_ms"].as_f64()?, bars: p["bars"].as_i64()?, label: p["label"].as_str()?.to_string(),
         confidence: p["confidence"].as_f64(), shown: p["shown"].as_str()?.to_string() })).collect();
+    let half = g["period_ms"].as_f64().unwrap_or(0.0) / 2.0;
     let mut all = from_phrases(&phrases, &r);
+    mark_sure(&mut all, &a, half);
     all.extend(from_analysis(&a, &r));
     all.extend(from_entries(c["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]), &g, &r));
     let taken: Vec<i64> = library::cues(track_id)?.iter().filter_map(|q| q["start_ms"].as_i64()).collect();
     Ok(tidy(all, &taken, c["rejected"].as_array().map(Vec::as_slice).unwrap_or(&[]), g["period_ms"].as_f64().unwrap_or(0.0) / 2.0))
 }
 
+/// Places `sure` suggestions as hot cues: in time order into the free slots A-H, lowest first, as many as fit.
+/// Nothing is placed on a track that has a cue the DJ set, edited, confirmed or imported (`auto` = 0). One history
+/// entry with an Undo. Returns how many were placed.
+pub fn place(track_id: i64, sure: &[Suggestion]) -> Result<usize> {
+    let before = library::cues(track_id)?;
+    if sure.is_empty() || before.iter().any(|q| q["auto"].as_i64() != Some(1)) {
+        return Ok(0);
+    }
+    let mut used: Vec<i64> = before.iter().filter_map(|q| q["slot"].as_i64()).filter(|s| *s > 0).collect();
+    let mut rows = vec![];
+    let mut sorted: Vec<&Suggestion> = sure.iter().collect();
+    sorted.sort_by_key(|s| s.start_ms);
+    for s in sorted {
+        let Some(slot) = (1..=8).find(|n| !used.contains(n)) else { break };
+        used.push(slot);
+        rows.push((slot, s));
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    db::tx(|c| {
+        for (slot, s) in &rows {
+            c.execute("INSERT INTO cues(track_id, slot, start_ms, end_ms, label, auto, source) VALUES (?,?,?,NULL,?,1,?)",
+                      rusqlite::params![track_id, slot, s.start_ms, s.label, format!("auto:{}", s.rule)])?;
+        }
+        db::log(c, "auto_cues", json!({"track_id": track_id, "count": rows.len()}),
+                Some(json!({"kind": "cues_restore", "track_id": track_id, "cues": before})))
+    })?;
+    let mut c = load_cache(track_id);
+    let mut kept = c["confirmed"].as_array().cloned().unwrap_or_default();
+    kept.extend(rows.iter().map(|(_, s)| json!({"rule": s.rule, "start_ms": s.start_ms, "confidence": s.confidence})));
+    c["confirmed"] = json!(kept);
+    save_cache(track_id, &c)?;
+    Ok(rows.len())
+}
+
+/// The automatic cues of a track, once: when it is analysed, or (a track analysed before) when its suggestions are
+/// first asked for. A cue the DJ deletes afterwards is not placed again. Off with the rule `auto_place`.
+pub fn auto_place(track_id: i64, audio: Option<&clubcraft_audio::AudioBuffer>) -> Result<usize> {
+    if rules()["auto_place"] == json!(false) {
+        return Ok(0);
+    }
+    if compute_with(track_id, audio)?["auto_done"] == json!(true) {
+        return Ok(0);
+    }
+    let sure: Vec<Suggestion> = list(track_id)?.into_iter().filter(|s| s.sure).collect();
+    let n = place(track_id, &sure)?;
+    let mut c = load_cache(track_id);
+    c["auto_done"] = json!(true);
+    save_cache(track_id, &c)?;
+    Ok(n)
+}
+
 pub fn list_json(track_id: i64) -> Result<Value> {
+    auto_place(track_id, None)?;
     let free = 8 - library::cues(track_id)?.iter().filter(|q| q["slot"].as_i64().unwrap_or(0) > 0).count();
     Ok(json!({"suggestions": list(track_id)?.iter().map(Suggestion::json).collect::<Vec<_>>(), "free_hot_slots": free, "rules": rules()}))
 }
@@ -470,11 +560,25 @@ mod tests {
 
     #[test]
     fn tidy_leaves_out_what_is_there_or_rejected() {
-        let s = |rule: &str, ms: i64| Suggestion { rule: rule.into(), start_ms: ms, confidence: None, label: String::new(), hot: true };
+        let s = |rule: &str, ms: i64| Suggestion { rule: rule.into(), start_ms: ms, confidence: None, label: String::new(), hot: true, sure: false };
         let all = vec![s("mix_in", 30_000), s("phrase:drop", 30_100), s("phrase:drop", 60_000), s("vocal_in", 90_000), s("phrase:breakdown", 120_000)];
         // 30 100 is the mix-in's position; 60 000 has a cue of the DJ's; the vocal at 90 000 was rejected.
         let out = tidy(all, &[60_010], &[json!({"rule": "vocal_in", "start_ms": 90_000})], 240.0);
         assert_eq!(rules_of(&out), [("mix_in", 30_000), ("phrase:breakdown", 120_000)]);
+    }
+
+    /// A drop or breakdown start is `sure` only where the analysis has a section start within half a beat.
+    #[test]
+    fn sure_needs_both_analyses() {
+        let p = [phrase(30_000.0, "drop", 0.95), phrase(60_100.0, "drop", 0.6), phrase(90_000.0, "breakdown", 0.9), phrase(120_000.0, "outro", 0.9)];
+        let mut r = default_rules();
+        r["phrase:outro"] = json!(true);
+        let mut s = from_phrases(&p, &r);
+        let a = json!({"sections": [{"start_ms": 0.0}, {"start_ms": 60_000.0}, {"start_ms": 90_200.0}, {"start_ms": 120_000.0}]});
+        mark_sure(&mut s, &a, 240.0);
+        // 30 000: MAP001 alone, however confident. 60 100 and 90 000: both agree. The outro is not a rule that is placed.
+        assert_eq!(s.iter().map(|x| (x.rule.as_str(), x.start_ms, x.sure)).collect::<Vec<_>>(),
+                   [("phrase:drop", 30_000, false), ("phrase:drop", 60_100, true), ("phrase:breakdown", 90_000, true), ("phrase:outro", 120_000, false)]);
     }
 
     #[test]
@@ -529,9 +633,47 @@ pub fn library_test(tmp: &std::path::Path) {
     let y = crate::testaudio::music(44100, 60.0, 128.0, 0.1, crate::testaudio::A_MINOR);
     std::fs::write(&song, crate::testaudio::wav(44100, &y)).unwrap();
     let tid = library::import_paths(&[song.to_string_lossy().to_string()]).unwrap()[0];
+    // With automatic cues switched off, a fresh analysis places no cue: every point is a suggestion.
+    let off = { let mut r = default_rules(); r["auto_place"] = json!(false); r };
+    config::save_settings(json!({"cue_rules": off}).as_object().unwrap()).unwrap();
     let a = analysis::analyse(tid, &|_, _| {}).unwrap();
-    // A fresh analysis places no cue by itself: its points (start, drop, ...) are suggestions.
     assert!(library::cues(tid).unwrap().is_empty());
+
+    // Automatic placement: the sure ones go into free hot slots in time order, the others stay suggestions.
+    let sug = |rule: &str, ms: i64, sure: bool| Suggestion { rule: rule.into(), start_ms: ms, confidence: Some(0.9), label: "Drop".into(), hot: true, sure };
+    let cand = [sug("phrase:drop", 30_000, true), sug("phrase:breakdown", 20_000, true), sug("phrase:drop", 45_000, false)];
+    let sure: Vec<Suggestion> = cand.iter().filter(|s| s.sure).cloned().collect();
+    assert_eq!(place(tid, &sure).unwrap(), 2);
+    let placed = library::cues(tid).unwrap();
+    assert_eq!(placed.iter().map(|q| (q["slot"].as_i64().unwrap(), q["start_ms"].as_i64().unwrap(), q["auto"].as_i64().unwrap(), q["source"].as_str().unwrap().to_string())).collect::<Vec<_>>(),
+               [(1, 20_000, 1, "auto:phrase:breakdown".to_string()), (2, 30_000, 1, "auto:phrase:drop".to_string())]);
+    let tags = cue_tags(tid).unwrap();
+    assert!(tags.iter().all(|q| q["source"] == "auto" && q["confidence"] == json!(0.9)) && tags[0]["rule"] == "phrase:breakdown");
+    check_additions(&analysis_additions(tid, 0).unwrap()).unwrap();
+    // The DJ moves one: that makes the track's cues the DJ's, and nothing is placed on such a track.
+    let mut edited: Vec<Value> = placed.iter().map(|q| Value::Object(q.clone())).collect();
+    edited[1]["start_ms"] = json!(31_000);
+    edited.iter_mut().for_each(|q| q["auto"] = json!(0));
+    library::set_cues(tid, &edited).unwrap();
+    assert_eq!(place(tid, &[sug("phrase:drop", 50_000, true)]).unwrap(), 0);
+    assert_eq!(cue_tags(tid).unwrap().iter().map(|q| q["source"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["auto", "user"]);
+    // Eight is the limit: with six slots taken, only two of three fit; with all taken, none.
+    db::tx(|c| Ok(c.execute("DELETE FROM cues WHERE track_id=?", [tid])?)).unwrap();
+    db::tx(|c| { for n in 1..=6 { c.execute("INSERT INTO cues(track_id, slot, start_ms, label, auto) VALUES (?,?,?,'Old',1)", rusqlite::params![tid, n, 1000 * n])?; } Ok(()) }).unwrap();
+    assert_eq!(place(tid, &[sug("phrase:drop", 50_000, true), sug("phrase:drop", 40_000, true), sug("phrase:drop", 55_000, true)]).unwrap(), 2);
+    let now: Vec<(i64, i64)> = library::cues(tid).unwrap().iter().map(|q| (q["slot"].as_i64().unwrap(), q["start_ms"].as_i64().unwrap())).collect();
+    assert_eq!(&now[6..], [(7, 40_000), (8, 50_000)]);
+    assert_eq!(place(tid, &[sug("phrase:drop", 58_000, true)]).unwrap(), 0);
+    db::tx(|c| Ok(c.execute("DELETE FROM cues WHERE track_id=?", [tid])?)).unwrap();
+    // Switched on (the default), the analysis runs the placement once; a second analysis places nothing new.
+    config::save_settings(json!({"cue_rules": default_rules()}).as_object().unwrap()).unwrap();
+    analysis::analyse(tid, &|_, _| {}).unwrap();
+    let by_itself = library::cues(tid).unwrap();
+    assert!(load_cache(tid)["auto_done"] == json!(true));
+    assert!(by_itself.iter().all(|q| q["auto"].as_i64() == Some(1) && q["source"].as_str().is_some_and(|s| s == "auto:phrase:drop" || s == "auto:phrase:breakdown")), "{by_itself:?}");
+    analysis::analyse(tid, &|_, _| {}).unwrap();
+    assert_eq!(library::cues(tid).unwrap(), by_itself);
+    db::tx(|c| Ok(c.execute("DELETE FROM cues WHERE track_id=?", [tid])?)).unwrap();
     let own = from_analysis(&a, &default_rules());
     assert!(!own.is_empty() && own.iter().all(|x| x.rule.starts_with("section:") && x.hot), "{own:?}");
     let offered = list(tid).unwrap();
