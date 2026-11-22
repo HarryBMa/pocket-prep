@@ -367,10 +367,11 @@ function findDuplicates() {
 // track list already knows. "Convert for the deck" makes a copy the deck can play and clears the first one.
 // A lossy file under 192 kbps (the export's dry run says the same).
 const lowBitrate = (t) => /\.(mp3|m4a|aac|ogg|opus)$/i.test(t.path || "") && t.bitrate > 0 && t.bitrate < 192;
-// PULSE001's two confidence numbers (analysis: pulse.tempo_doubt / bar_doubt, chances 0-1, fitted for model p13 on
-// tracks it never trained on). At 0.35 the tempo flag marks about 1 track in 25 (a quarter of the wrong tempos; half
-// of the flagged ones are wrong) and the bar-line flag about 1 in 9 (almost half of the wrong bar lines).
-const GRID_DOUBT = { tempo: 0.35, bar: 0.35 };
+// PULSE001's tempo confidence (analysis: pulse.tempo_doubt, a chance 0-1). At 0.35 the tempo flag marks about 1 track
+// in 25 (a quarter of the wrong tempos; half of the flagged ones are wrong). Its bar-line number (bar_doubt) is still
+// stored but not shown or used: PULSE001 found it no better than chance outside the music it was fitted on (23 Nov),
+// until it is refitted.
+const GRID_DOUBT = { tempo: 0.35 };
 // What may be wrong with the analysed grid, short (for the ready ring) and long (for the needs-attention list).
 // Nothing once the DJ confirmed the grid by ear or nudged it. The doubts describe PULSE001's grid, so they count only
 // when PULSE001's grid is the one used.
@@ -379,8 +380,6 @@ function gridDoubts(t) {
   const out = [], pct = (x) => Math.round(x * 100);
   if (t.grid_source === "pulse" && t.tempo_doubt >= GRID_DOUBT.tempo)
     out.push({ short: "tempo may be double or half", long: `Tempo may be double or half (PULSE001: ${pct(t.tempo_doubt)} % chance): check the BPM by ear` });
-  if (t.grid_source === "pulse" && t.bar_doubt >= GRID_DOUBT.bar)
-    out.push({ short: "beat 1 may be in the wrong place", long: `Beat 1 may be in the wrong place (PULSE001: ${pct(t.bar_doubt)} % chance): check the bar line` });
   let d = null;
   try { d = t.grid_disagreement ? (typeof t.grid_disagreement === "string" ? JSON.parse(t.grid_disagreement) : t.grid_disagreement) : null; } catch {}
   if (d) out.push({ short: "PULSE001 and ClubCraft disagree on the tempo",
@@ -1511,7 +1510,7 @@ function suggestionList(t) {
   const head = secH("Suggested cues", h("span", { class: "spacer" }),
     h("button", { class: "ghost small", disabled: busy || !t.analysed_at, title: t.analysed_at ? "Look for cue points by the rules below. Nothing is added until you confirm it" : "Analyse the track first",
                   onclick: () => loadSuggestions() }, busy ? "Looking…" : s ? "Look again" : "Suggest cues"));
-  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "Accurate drops and breakdowns are placed as hot cues by themselves. Other phrase starts and vocals starting after a gap (with stems) are offered here; you confirm each one."));
+  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "A start cue, accurate drops and breakdowns and the outro are placed as hot cues by themselves. Other phrase starts and vocals starting after a gap (with stems) are offered here; you confirm each one."));
   const rows = s.suggestions.map((x) => h("div", { class: "mem-row" },
     h("span", { class: "m", title: x.hot ? (s.free_hot_slots ? "Becomes a hot cue" : "All eight hot cues are used: becomes a memory cue") : "Becomes a memory cue" }, x.hot && s.free_hot_slots ? "H" : "M"),
     h("span", { class: "t" }, fmtMs(x.start_ms), h("span", { class: "muted" }, ` · ${RULE_NAMES[x.rule] || x.rule}${x.confidence != null ? ` · ${Math.round(x.confidence * 100)} %` : ""}`)),
@@ -1519,7 +1518,7 @@ function suggestionList(t) {
     h("button", { class: "ghost small", title: "Make this a cue", onclick: () => loadSuggestions({ confirm: [pick(x)] }) }, "Confirm"),
     h("button", { class: "ghost small icon-btn", "aria-label": `Reject the suggestion at ${fmtMs(x.start_ms)}`, title: "Reject: don't offer this one again", onclick: () => loadSuggestions({ reject: [pick(x)] }) }, icon("x", "ic sm"))));
   const rules = h("div", { class: "muted", style: "font-size:12px; display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px" },
-    h("label", { title: "Drops and breakdowns that both analyses put in the same place become hot cues by themselves, once per track, on tracks you haven't set cues on. Everything else waits here for you." },
+    h("label", { title: "A start cue, the drops and breakdowns that both analyses put in the same place, and the outro become hot cues by themselves, once per track, on tracks you haven't set cues on. Everything else waits here for you." },
       h("input", { type: "checkbox", checked: s.rules.auto_place !== false, onchange: (e) => saveCueRule("auto_place", e.target.checked) }), " Place accurate cues by themselves"),
     ...Object.keys(RULE_NAMES).map((k) => h("label", {}, h("input", { type: "checkbox", checked: !!s.rules[k], onchange: (e) => saveCueRule(k, e.target.checked) }), ` ${RULE_NAMES[k]}`)),
     h("label", { title: "How long the vocals must have been silent before a start counts" }, "Gap ",

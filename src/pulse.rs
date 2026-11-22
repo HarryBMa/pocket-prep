@@ -7,7 +7,7 @@
 //! the deck would compute for the same track.
 //!
 //! Two numbers Pulse measures predict a fault on tracks it was never trained on, so they are turned into
-//! chances here (`tempo_doubt`, `bar_doubt`); the UI shows them as a confidence light. Their formulas were
+//! chances here (`tempo_doubt`, `bar_doubt`); the UI shows the tempo one (the bar one is kept but not shown or used since 23 Nov). Their formulas were
 //! fitted for PULSE001 (see `claude/DECK001_pulse_retrain_phase_confidence.md`, section 2b): change the weights,
 //! refit the formulas.
 use std::os::raw::{c_double, c_int};

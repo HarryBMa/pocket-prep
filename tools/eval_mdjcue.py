@@ -114,7 +114,19 @@ def automatic(a):
     return [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown") and any(abs(s - p["start_ms"] / 1000.0) <= half for s in secs)]
 
 
+def automatic2(a):
+    """As placed since 23 Nov (Harry): the agreed drops and breakdowns, a start cue on the first bar line, and the
+    analysis' outro start; one per position (half a beat)."""
+    half = a["period_ms"] / 2000.0
+    out = [a["phrases"]["first_downbeat_ms"] / 1000.0]
+    for t in automatic(a) + [c["start_ms"] / 1000.0 for c in a.get("auto_cues", []) if c["label"] == "Outro"]:
+        if all(abs(t - x) > half for x in out):
+            out.append(t)
+    return sorted(out)
+
+
 RULES_IN = {
+    "2.2 automatic now: + start cue, + outro": automatic2,
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
@@ -134,6 +146,7 @@ RULES_IN = {
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
+    "2.2 automatic now: + start cue, + outro": automatic2,
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
@@ -223,6 +236,10 @@ def main():
         print()
         print("Placed without asking, over the whole track: %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two or more"
               % (sum(auto) / len(auto), statistics.median(auto), max(auto), sum(n == 0 for n in auto), len(auto), sum(n == 1 for n in auto), sum(n >= 2 for n in auto)))
+    auto2 = [len(automatic2(a)) for _, a in good]
+    if auto2:
+        print("Placed without asking now (+ start cue, + outro): %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two, %d get three or more"
+              % (sum(auto2) / len(auto2), statistics.median(auto2), max(auto2), sum(n == 0 for n in auto2), len(auto2), sum(n == 1 for n in auto2), sum(n == 2 for n in auto2), sum(n >= 3 for n in auto2)))
     per = [len(confirm_all(a)) for _, a in good]
     old = [len(a.get("auto_cues", [])) for _, a in good]
     if per:
