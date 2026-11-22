@@ -650,6 +650,18 @@ pub fn library_test(tmp: &std::path::Path) {
     let tags = cue_tags(tid).unwrap();
     assert!(tags.iter().all(|q| q["source"] == "auto" && q["confidence"] == json!(0.9)) && tags[0]["rule"] == "phrase:breakdown");
     check_additions(&analysis_additions(tid, 0).unwrap()).unwrap();
+    // On a card they are rekordbox hot cues A and B.
+    {
+        let pl = library::create_playlist("Automatic", 0, false).unwrap()["id"].as_i64().unwrap();
+        library::add_to_playlist(pl, &[tid]).unwrap();
+        let card = tmp.join("auto_card");
+        let s = usb::export_to(&card.to_string_lossy(), Some(&[pl][..]), false, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(s["check"]["problems"], json!([]), "{}", s["check"]);
+        let anlz = usb::read_back_cues(&card).unwrap();
+        let (hot, mem) = &anlz[db::track(tid).unwrap().unwrap()["title"].as_str().unwrap()];
+        assert_eq!((hot.iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(), mem.len()), (vec![(1, 20_000), (2, 30_000)], 0));
+        db::tx(|c| { c.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", [pl])?; Ok(c.execute("DELETE FROM playlists WHERE id=?", [pl])?) }).unwrap();
+    }
     // The DJ moves one: that makes the track's cues the DJ's, and nothing is placed on such a track.
     let mut edited: Vec<Value> = placed.iter().map(|q| Value::Object(q.clone())).collect();
     edited[1]["start_ms"] = json!(31_000);
