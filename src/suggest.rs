@@ -4,6 +4,10 @@
 //! Where the suggestions come from:
 //! - **Phrases**: MAP001, PULSE001's phrase model (`pulse_map`, the deck's own code), on the track's grid. A phrase
 //!   is used only when `shownLabel` shows its label (confidence 0.5 or more); its start is a bar line of the grid.
+//! - **The analysis' own points**: start, first drop, the breakdown after it, outro (`analysis::auto_cues`, from
+//!   ClubCraft's sections). Until 22 Nov the analysis placed these as hot cues A-D by itself; now they are
+//!   suggestions like the rest (rules `section:start`, `section:drop`, `section:breakdown`, `section:outro`).
+//!   Where one falls on a `phrase:` suggestion, the phrase one is offered (it carries MAP001's confidence).
 //! - **Vocal entries**: NEEDLE001's vocal stage (`needle_vad`) on the vocal stem against the sum of the four stems,
 //!   only for tracks with stems. An entry is where the vocals start after a gap (Harry: 2 bars); it is snapped to
 //!   the nearest beat. `first_vocal_ms` is not touched.
@@ -98,6 +102,7 @@ pub fn default_rules() -> Value {
         "mix_in": false, "mix_out": false,
         "phrase:intro": false, "phrase:build": false, "phrase:drop": true, "phrase:breakdown": true, "phrase:bridge": false,
         "phrase:cooldown": false, "phrase:outro": false, "phrase:other": false,
+        "section:start": true, "section:drop": true, "section:breakdown": true, "section:outro": true,
         "vocal_in": true, "vocal_out": false, "vocal_gap_bars": 2,
     })
 }
@@ -136,6 +141,15 @@ pub fn from_phrases(phrases: &[Phrase], rules: &Value) -> Vec<Suggestion> {
     out
 }
 
+/// The analysis' own cue points (`auto_cues` in the analysis: Start, Drop, Breakdown, Outro) as hot-cue suggestions.
+pub fn from_analysis(a: &Value, rules: &Value) -> Vec<Suggestion> {
+    a["auto_cues"].as_array().into_iter().flatten().filter_map(|q| {
+        let label = q["label"].as_str()?;
+        let rule = format!("section:{}", label.to_lowercase());
+        on(rules, &rule).then(|| Suggestion { rule, start_ms: q["start_ms"].as_f64().unwrap_or(0.0).round() as i64, confidence: None, label: label.to_string(), hot: true })
+    }).collect()
+}
+
 /// Vocal suggestions from the vocal stage's entries, snapped to the nearest beat of the grid `g`.
 pub fn from_entries(entries: &[Value], g: &Value, rules: &Value) -> Vec<Suggestion> {
     let (first, period) = (g["first_beat_ms"].as_f64().unwrap_or(0.0), g["period_ms"].as_f64().unwrap_or(0.0));
@@ -154,7 +168,7 @@ pub fn from_entries(entries: &[Value], g: &Value, rules: &Value) -> Vec<Suggesti
 }
 
 /// In time order, one per position: where two rules meet within half a beat the first in the list stays (mix points,
-/// then phrases, then vocals), and a suggestion on a cue the track already has, or one the DJ rejected, is left out.
+/// then phrases, then the analysis' own points, then vocals), and a suggestion on a cue the track already has, or one the DJ rejected, is left out.
 pub fn tidy(mut all: Vec<Suggestion>, taken_ms: &[i64], rejected: &[Value], half_beat_ms: f64) -> Vec<Suggestion> {
     let near = |a: i64, b: i64| ((a - b).abs() as f64) <= half_beat_ms.max(1.0);
     let mut out: Vec<Suggestion> = vec![];
@@ -264,6 +278,7 @@ pub fn list(track_id: i64) -> Result<Vec<Suggestion>> {
         start_ms: p["start_ms"].as_f64()?, end_ms: p["end_ms"].as_f64()?, bars: p["bars"].as_i64()?, label: p["label"].as_str()?.to_string(),
         confidence: p["confidence"].as_f64(), shown: p["shown"].as_str()?.to_string() })).collect();
     let mut all = from_phrases(&phrases, &r);
+    all.extend(from_analysis(&a, &r));
     all.extend(from_entries(c["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]), &g, &r));
     let taken: Vec<i64> = library::cues(track_id)?.iter().filter_map(|q| q["start_ms"].as_i64()).collect();
     Ok(tidy(all, &taken, c["rejected"].as_array().map(Vec::as_slice).unwrap_or(&[]), g["period_ms"].as_f64().unwrap_or(0.0) / 2.0))
@@ -515,6 +530,30 @@ pub fn library_test(tmp: &std::path::Path) {
     std::fs::write(&song, crate::testaudio::wav(44100, &y)).unwrap();
     let tid = library::import_paths(&[song.to_string_lossy().to_string()]).unwrap()[0];
     let a = analysis::analyse(tid, &|_, _| {}).unwrap();
+    // A fresh analysis places no cue by itself: its points (start, drop, ...) are suggestions.
+    assert!(library::cues(tid).unwrap().is_empty());
+    let own = from_analysis(&a, &default_rules());
+    assert!(!own.is_empty() && own.iter().all(|x| x.rule.starts_with("section:") && x.hot), "{own:?}");
+    let offered = list(tid).unwrap();
+    assert!(offered.iter().any(|x| x.rule == own[0].rule && x.start_ms == own[0].start_ms), "{offered:?}");
+    // Reject it, offer it again, confirm it (hot cue A, tagged), undo: no cue again.
+    let pick = json!({"rule": own[0].rule, "start_ms": own[0].start_ms});
+    reject(tid, &[pick.clone()]).unwrap();
+    assert!(!list(tid).unwrap().iter().any(|x| x.rule == own[0].rule));
+    reset(tid).unwrap();
+    let done = confirm(tid, &[pick]).unwrap();
+    let cues = library::cues(tid).unwrap();
+    assert_eq!((cues.len(), cues[0]["slot"].as_i64(), cues[0]["source"].as_str(), cues[0]["label"].as_str()), (1, Some(1), Some(format!("auto:{}", own[0].rule).as_str()), Some(own[0].label.as_str())));
+    assert_eq!(cue_tags(tid).unwrap()[0]["rule"], json!(own[0].rule));
+    assert!(db::undo(done["undo"].as_i64().unwrap()).unwrap() && library::cues(tid).unwrap().is_empty());
+    // A library from before: a cue the earlier analysis placed (auto = 1) stays as it is through a re-analysis, and
+    // its position is not offered a second time.
+    db::tx(|c| Ok(c.execute("INSERT INTO cues(track_id, slot, start_ms, label, auto) VALUES (?,1,?,'Start',1)", rusqlite::params![tid, own[0].start_ms])?)).unwrap();
+    let old = library::cues(tid).unwrap();
+    analysis::analyse(tid, &|_, _| {}).unwrap();
+    assert_eq!(library::cues(tid).unwrap(), old);
+    assert!(!list(tid).unwrap().iter().any(|x| x.start_ms == own[0].start_ms));
+    assert_eq!(cue_tags(tid).unwrap()[0]["source"], "auto");
     // Stems: the music as drums, and a voice-like tone at 12-20 s and 40-50 s as vocals.
     let voice: Vec<f32> = (0..y.len()).map(|i| {
         let t = i as f32 / 44100.0;
@@ -532,6 +571,8 @@ pub fn library_test(tmp: &std::path::Path) {
     let all_rules = |on: bool| {
         let mut r = default_rules();
         for k in ["phrase:intro", "phrase:build", "phrase:drop", "phrase:breakdown", "phrase:bridge", "phrase:cooldown", "phrase:outro", "phrase:other"] { r[k] = json!(on); }
+        // The analysis' own points would share positions with them: off for the rest of this test (tested above).
+        for k in ["section:start", "section:drop", "section:breakdown", "section:outro"] { r[k] = json!(false); }
         // The mix points sit on phrase starts too and would take their place in the list: off while the phrases are tested.
         r["mix_in"] = json!(!on);
         r["mix_out"] = json!(!on);
@@ -539,6 +580,13 @@ pub fn library_test(tmp: &std::path::Path) {
     };
 
     // Vocal rule (default rules, gap 2 bars): an entry at each start of the voice, on a beat; nothing is a cue yet.
+    all_rules(false);
+    {
+        let mut r = rules();
+        r["mix_in"] = json!(false);
+        r["mix_out"] = json!(false);
+        config::save_settings(json!({"cue_rules": r}).as_object().unwrap()).unwrap();
+    }
     let s = list(tid).unwrap();
     let vocal: Vec<i64> = s.iter().filter(|x| x.rule == "vocal_in").map(|x| x.start_ms).collect();
     assert_eq!(vocal.len(), 2, "{s:?} {} {}", load_cache(tid)["vocals"]["regions"], load_cache(tid)["vocals"]["tag"]);

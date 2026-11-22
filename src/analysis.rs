@@ -455,7 +455,7 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
             "kind": s.kind.label(), "start_ms": ms(s.start), "end_ms": ms(s.end), "bars": s.bars, "energy": s.energy,
             // Mean activity of drums, bass, other, vocals (0-1): the transition check reads clashes from it.
             "stems": s.stems})).collect::<Vec<_>>(),
-        // Auto cues: slot 1-4 = hot cue A-D.
+        // The analysis' own cue points, offered as suggestions (rules `section:start` ... `section:outro`).
         "auto_cues": auto_cues(&r.sections, &g).iter().map(|&(slot, t, label)| json!({
             "slot": slot, "start_ms": ms(t), "label": label})).collect::<Vec<_>>(),
         "mood_features": mood::features_json(&mood_features(&r, &lo, &mid, &hi, stems.is_some())),
@@ -574,15 +574,9 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
         c.execute("UPDATE tracks SET grid_source=?, grid_disagreement=?, tempo_doubt=?, bar_doubt=? WHERE id=?",
                   params![a["grid_source"].as_str(), dis, a["pulse"]["tempo_doubt"].as_f64(), a["pulse"]["bar_doubt"].as_f64(), track_id])?;
         mood::refresh(c)?;
-        // Place automatic cues only if the user hasn't set any.
-        let user: Option<i64> = c.query_row("SELECT 1 FROM cues WHERE track_id=? AND auto=0", [track_id], |r| r.get(0)).ok();
-        if user.is_none() {
-            c.execute("DELETE FROM cues WHERE track_id=? AND auto=1", [track_id])?;
-            for q in a["auto_cues"].as_array().into_iter().flatten() {
-                c.execute("INSERT INTO cues(track_id, slot, start_ms, label, auto) VALUES (?,?,?,?,1)",
-                          params![track_id, q["slot"].as_i64(), q["start_ms"].as_f64().map(|v| v as i64), q["label"].as_str()])?;
-            }
-        }
+        // No cue is placed here (Harry, 22 Nov: nothing becomes a cue without a confirm). The analysis' own points
+        // (`auto_cues`: start, first drop, breakdown, outro) are offered as suggestions (suggest.rs). Cues an earlier
+        // analysis placed (`auto` = 1) stay as they are, also through a re-analysis.
         Ok(())
     })?;
     progress(1.0, "Done");

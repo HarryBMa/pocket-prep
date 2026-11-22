@@ -1485,7 +1485,8 @@ async function saveField(key, value) {
 // The server proposes cues by rule (phrase starts from the phrase model, vocals starting after a gap when the track
 // has stems, mix in / out). They are listed apart from the track's cues, each with its rule; nothing is a cue
 // until it is confirmed. A hot-cue suggestion takes the lowest free pad, or is a memory cue when all eight are used.
-const RULE_NAMES = { mix_in: "Mix in", mix_out: "Mix out", vocal_in: "Vocals start after a gap", vocal_out: "Vocals stop before a gap",
+const RULE_NAMES = { "section:start": "Start", "section:drop": "First drop", "section:breakdown": "Breakdown after it", "section:outro": "Outro start",
+  mix_in: "Mix in", mix_out: "Mix out", vocal_in: "Vocals start after a gap", vocal_out: "Vocals stop before a gap",
   "phrase:intro": "Intro", "phrase:build": "Build", "phrase:drop": "Drop", "phrase:breakdown": "Breakdown", "phrase:bridge": "Bridge",
   "phrase:cooldown": "Cooldown", "phrase:outro": "Outro", "phrase:other": "Other phrase" };
 async function loadSuggestions(body) {

@@ -94,7 +94,20 @@ def sug(a, rules):
     return [x["start_ms"] / 1000.0 for x in a.get("_suggest", {}).get("suggestions", []) if x["rule"] in rules or (rules == "phrase" and x["rule"].startswith("phrase:"))]
 
 
+def confirm_all(a):
+    """What "Confirm all" gives with the default rules (no stems here, so no vocal cues): the shown drop and
+    breakdown starts, and the analysis' own points where no phrase suggestion sits within half a beat."""
+    out = [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")]
+    half = a["period_ms"] / 2000.0
+    for c in a.get("auto_cues", []):
+        t = c["start_ms"] / 1000.0
+        if all(abs(t - x) > half for x in out):
+            out.append(t)
+    return sorted(out)
+
+
 RULES_IN = {
+    "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
     "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
     "MAP001: first phrase start after the first": lambda a: starts(phr(a, False))[1:2],
@@ -105,13 +118,14 @@ RULES_IN = {
     "MAP001: where the intro ends (first non-intro)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] != "intro"][:1],
     "MAP001: first downbeat + where the intro ends": lambda a: [a["phrases"]["first_downbeat_ms"] / 1000.0] + [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] != "intro"][:1],
     "DKPRP mix_in_ms (ClubCraft planner)": lambda a: [a["mix_in_ms"] / 1000.0] if a.get("mix_in_ms") is not None else [],
-    "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
+    "today: the analysis' own cues, placed unasked": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
     "baseline: first downbeat": lambda a: [a["phrases"]["first_downbeat_ms"] / 1000.0],
     "baseline: every section start": lambda a: section_starts(a),
     "baseline: every 8-bar line, first 64 bars": lambda a: lines(a, 8)[:9],
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
+    "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
     "2.2 default suggestions (drop, breakdown)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a) if p["label"] in ("drop", "breakdown")],
     "MAP001: outro start (any confidence)": lambda a: [p["start_ms"] / 1000.0 for p in phr(a, False) if p["label"] == "outro"][-1:],
@@ -119,7 +133,7 @@ RULES_OUT = {
     "MAP001: last two phrase starts": lambda a: starts(phr(a, False))[-2:],
     "MAP001: every phrase start after the intro": lambda a: [t for t in starts(phr(a, False)) if t > first_core(a) + 1e-6],
     "DKPRP mix_out_ms (ClubCraft planner)": lambda a: [a["mix_out_ms"] / 1000.0] if a.get("mix_out_ms") is not None else [],
-    "DKPRP auto hot cues (start, drop, ...)": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
+    "today: the analysis' own cues, placed unasked": lambda a: [c["start_ms"] / 1000.0 for c in a.get("auto_cues", [])],
     "baseline: outro start": lambda a: [a["phrases"]["outro_start_ms"] / 1000.0] if a["phrases"].get("outro_start_ms") is not None else [],
     "baseline: every section start after the intro": lambda a: [t for t in section_starts(a) if t > first_core(a) + 1e-6],
     "baseline: every 16-bar line after the intro": lambda a: lines(a, 16, start=first_core(a) + 1.0),
@@ -194,11 +208,13 @@ def main():
           " the bar (DKPRP's bar line and the annotators' differ). All passing tracks are scored below."
           % (bar_agree, len(good), len(good) - bar_agree))
 
-    per = [len([p for p in phr(a) if p["label"] in ("drop", "breakdown")]) for _, a in good]
+    per = [len(confirm_all(a)) for _, a in good]
+    old = [len(a.get("auto_cues", [])) for _, a in good]
     if per:
         print()
-        print("2.2 default suggestions over the whole track (phrase:drop, phrase:breakdown; no stems here, so no vocal cues): "
-              "%.1f per track, median %d, most %d" % (sum(per) / len(per), statistics.median(per), max(per)))
+        print("Cues per track over the whole track. Today (placed unasked): %.1f, most %d. 2.2 after Confirm all with the default "
+              "rules (no stems here, so no vocal cues): %.1f, median %d, most %d; %d of %d tracks have more than 8 (the rest become memory cues)"
+              % (sum(old) / len(old), max(old), sum(per) / len(per), statistics.median(per), max(per), sum(n > 8 for n in per), len(per)))
     for title, beats in (("0.5 s", None), ("one beat", 1.0)):
         print("\nCue-in (mix in), tolerance %s:" % title)
         print("\n".join(score(RULES_IN, "IN", good, beats)))
