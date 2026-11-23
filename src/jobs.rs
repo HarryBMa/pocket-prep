@@ -1,7 +1,7 @@
 //! A small background job queue, so analysis and stems never block the UI.
 //!
-//! Four worker threads ("lanes"): cpu (analysis), gpu (stems), io (export) and deck (installing
-//! DECK001 firmware, which waits for the deck to build for many minutes), so a long run on one
+//! Five worker threads ("lanes"): cpu (analysis), gpu (stems), io (export), import (adding music) and deck
+//! (installing DECK001 firmware, which waits for the deck to build for many minutes), so a long run on one
 //! never holds up the others.
 
 use serde::Serialize;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone, Serialize)]
 pub struct Job {
     pub id: i64,
-    pub kind: String,           // analyse | stems | export | flash | ota
+    pub kind: String,           // analyse | stems | export | flash | ota | import | ...
     pub title: String,
     pub status: String,         // queued | running | done | failed | cancelled
     pub progress: f64,
@@ -24,6 +24,8 @@ pub struct Job {
     pub track_id: Option<i64>,
     pub result: Option<Value>,
     pub cancel_requested: bool,
+    /// What a failed job needs to run again (`retry`), e.g. `{"paths": [...]}` for an import; None: no Retry.
+    pub retry: Option<Value>,
 }
 
 type Work = Box<dyn FnOnce(&Handle) -> anyhow::Result<Option<Value>> + Send>;
@@ -47,6 +49,11 @@ impl Handle {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+
+    /// What a Retry runs again if this job fails (e.g. only the files that failed).
+    pub fn set_retry(&self, retry: Value) {
+        update(self.id, |j| j.retry = Some(retry));
+    }
 }
 
 struct State {
@@ -60,7 +67,7 @@ static NEXT: AtomicI64 = AtomicI64::new(1);
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.get_or_init(|| {
         let mut lanes = HashMap::new();
-        for lane in ["cpu", "gpu", "io", "deck"] {
+        for lane in ["cpu", "gpu", "io", "import", "deck"] {
             let (tx, rx) = channel::<(i64, Work)>();
             lanes.insert(lane, tx);
             std::thread::Builder::new().name(format!("jobs-{lane}")).spawn(move || {
@@ -117,14 +124,31 @@ fn run(id: i64, work: Work) {
 /// work(handle) does the job; it can call handle.progress(fraction, message).
 pub fn submit(kind: &str, title: &str, lane: &'static str, track_id: Option<i64>,
               work: impl FnOnce(&Handle) -> anyhow::Result<Option<Value>> + Send + 'static) -> i64 {
+    submit_retryable(kind, title, lane, track_id, None, work)
+}
+
+/// As `submit`, keeping `retry`: what `take_failed` hands back if the job fails, so it can be run again.
+pub fn submit_retryable(kind: &str, title: &str, lane: &'static str, track_id: Option<i64>, retry: Option<Value>,
+                        work: impl FnOnce(&Handle) -> anyhow::Result<Option<Value>> + Send + 'static) -> i64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let job = Job { id, kind: kind.into(), title: title.into(), status: "queued".into(), progress: 0.0,
                     message: String::new(), created: crate::db::now(), finished: None, track_id, result: None,
-                    cancel_requested: false };
+                    cancel_requested: false, retry };
     let mut s = state();
     s.jobs.insert(id, (job, Arc::new(AtomicBool::new(false))));
     s.lanes[lane].send((id, Box::new(work))).expect("job worker stopped");
     id
+}
+
+/// A failed job that can be retried: removes it from the list and returns its kind and retry value.
+pub fn take_failed(id: i64) -> Option<(String, Value)> {
+    let mut s = state();
+    let (j, _) = s.jobs.get(&id)?;
+    if j.status != "failed" || j.retry.is_none() {
+        return None;
+    }
+    let (j, _) = s.jobs.remove(&id)?;
+    Some((j.kind, j.retry?))
 }
 
 pub fn cancel(id: i64) -> bool {
@@ -154,4 +178,34 @@ pub fn listing() -> Vec<Job> {
 
 pub fn clear_finished() {
     state().jobs.retain(|_, (j, _)| !["done", "failed", "cancelled"].contains(&j.status.as_str()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_finished(id: i64) -> Job {
+        for _ in 0..500 {
+            if let Some(j) = listing().into_iter().find(|j| j.id == id && j.finished.is_some()) {
+                return j;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("job {id} didn't finish");
+    }
+
+    #[test]
+    fn a_failed_job_hands_back_its_retry_once() {
+        let ok = submit_retryable("test_retry", "fine", "import", None, Some(serde_json::json!({"paths": ["a"]})), |_| Ok(None));
+        assert_eq!(wait_finished(ok).status, "done");
+        assert!(take_failed(ok).is_none(), "only failed jobs are retried");
+        let bad = submit_retryable("test_retry", "fails", "import", None, Some(serde_json::json!({"paths": ["a", "b"]})), |h| {
+            h.set_retry(serde_json::json!({"paths": ["b"]}));
+            anyhow::bail!("b: not found")
+        });
+        let j = wait_finished(bad);
+        assert_eq!((j.status.as_str(), j.message.as_str()), ("failed", "b: not found"));
+        assert_eq!(take_failed(bad), Some(("test_retry".to_string(), serde_json::json!({"paths": ["b"]}))));
+        assert!(take_failed(bad).is_none() && !listing().iter().any(|j| j.id == bad), "a retried job leaves the list");
+    }
 }

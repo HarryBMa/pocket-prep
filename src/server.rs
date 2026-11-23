@@ -502,15 +502,42 @@ async fn get_oscpilot() -> Response {
      oscpilot::deck001_layout_bytes(deck_host().as_deref())).into_response()
 }
 
+/// Adding music (the + button, drops on the window) runs as a job in its own lane, so it shows queued, running and
+/// done or failed. A file that can't be added doesn't stop the rest; the job then fails naming them, and Retry
+/// (`retry_job`) tries only those again.
 async fn import_files(Json(b): Json<Value>) -> R {
-    blocking(move || {
-        let paths: Vec<String> = b["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let new = library::import_paths(&paths)?;
-        if !new.is_empty() && config::load_settings()["auto_analyse"].as_bool().unwrap_or(true) {
-            queue_analysis(&new);
+    let paths: Vec<String> = b["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if paths.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Nothing to add".into()));
+    }
+    Ok(Json(json!({"job": submit_import(paths)})))
+}
+
+fn import_title(paths: &[String]) -> String {
+    let name = |p: &String| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
+    match paths {
+        [one] => format!("Add {}", name(one)),
+        [first, rest @ ..] => format!("Add {} and {} more", name(first), rest.len()),
+        [] => "Add music".into(),
+    }
+}
+
+fn submit_import(paths: Vec<String>) -> i64 {
+    let title = import_title(&paths);
+    let retry = json!({"paths": paths});
+    jobs::submit_retryable("import", &title, "import", None, Some(retry), move |h| {
+        let r = library::import_files(&paths, &|f, m| h.progress(f, m), &|| h.cancelled())?;
+        if !r.added.is_empty() && config::load_settings()["auto_analyse"].as_bool().unwrap_or(true) {
+            queue_analysis(&r.added);
         }
-        Ok(json!({"imported": new.len(), "ids": new}))
-    }).await
+        let summary = r.summary();
+        if !r.failed.is_empty() {
+            h.set_retry(json!({"paths": r.failed.iter().map(|(p, _)| p).collect::<Vec<_>>()}));
+            anyhow::bail!(summary);
+        }
+        h.progress(1.0, &summary);
+        Ok(Some(json!({"imported": r.added.len(), "ids": r.added, "already": r.already, "restored": r.restored})))
+    })
 }
 
 async fn remove_tracks(Json(b): Json<Value>) -> R {
@@ -758,6 +785,20 @@ async fn cancel_job(P(id): P<i64>) -> Json<Value> {
     Json(json!({"ok": jobs::cancel(id)}))
 }
 
+/// Runs a failed job again (only jobs that kept what they need: imports). The failed one leaves the list.
+async fn retry_job(P(id): P<i64>) -> R {
+    let Some((kind, retry)) = jobs::take_failed(id) else {
+        return Err(ApiError(StatusCode::CONFLICT, "That job can't be retried".into()));
+    };
+    match kind.as_str() {
+        "import" => {
+            let paths = retry["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            Ok(Json(json!({"job": submit_import(paths)})))
+        }
+        _ => Err(ApiError(StatusCode::CONFLICT, "That job can't be retried".into())),
+    }
+}
+
 async fn clear_jobs() -> Json<Value> {
     jobs::clear_finished();
     Json(json!({"ok": true}))
@@ -982,6 +1023,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/api/jobs", get(get_jobs))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/api/jobs/clear", post(clear_jobs))
         .route("/api/tracks", get(list_tracks).patch(patch_tracks))
         .route("/api/moods", get(|| async { Json(mood::list()) }))

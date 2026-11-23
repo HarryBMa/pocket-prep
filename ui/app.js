@@ -66,7 +66,7 @@ const intentOf = (t) => INTENTS.find((i) => i[0] === (t.intent || "mix")) || INT
 const wantsStems = (t) => ["vocal", "remix", "section"].includes(t.intent);
 
 const state = { tracks: [], view: [], selected: new Set(), anchor: null, playlist: 0, playlists: [], open: new Set(),
-                current: null, wave: null, jobs: [], lastUndo: null, settings: {}, system: {},
+                current: null, wave: null, jobs: [], importing: new Set(), lastUndo: null, settings: {}, system: {},
                 filter: "all", sort: null, loaded: false, deck: null, zoom: 100 };
 
 // ── Toasts and undo ──────────────────────────────────────────────────────────
@@ -78,6 +78,7 @@ function toast(text, undoId = null, alert = false) {
   }
   $("#toasts").append(t);
   setTimeout(() => t.remove(), undoId ? 9000 : 4500);
+  return t;
 }
 async function doUndo(id) {
   try { await api(`/api/undo/${id}`, { body: {} }); toast("Undone"); state.lastUndo = null; await refreshAll(); }
@@ -1003,10 +1004,18 @@ async function importKind(kind) {
   if (!paths.length) return;
   await importPaths(paths);
 }
+// Adding music is a job (src/server.rs import_files): it shows in Jobs as queued, running, then done or failed.
+// watchImports (below pollJobs) tells the result when it ends.
 async function importPaths(paths) {
-  const res = await api("/api/import", { body: { paths } });
-  toast(res.imported ? `Added ${res.imported} tracks. Analysing…` : "Nothing new to add");
-  loadTracks(); pollJobs();
+  const { job } = await api("/api/import", { body: { paths } });
+  state.importing.add(job);
+  toast(paths.length === 1 ? "Adding music…" : `Adding ${plural(paths.length, "item")}…`);
+  pollJobs();
+}
+async function retryJob(id) {
+  const { job } = await api(`/api/jobs/${id}/retry`, { body: {} });
+  state.importing.add(job);
+  pollJobs();
 }
 // Files or folders dropped on the desktop window: the app (src/main.rs) passes their paths here. "enter" and "leave"
 // show and hide the drop hint.
@@ -2615,6 +2624,7 @@ async function pollJobs() {
   if (!$("#jobsPanel").hidden) renderJobs();
   renderInlineJobs();
   updateStatusCells();
+  watchImports();
   if (lastActive && active.length < lastActive) {     // something finished
     loadTracks();
     if (state.models) loadModels();
@@ -2638,9 +2648,24 @@ function jobEl(j) {
   const label = { queued: "Queued", running: `${Math.round(j.progress * 100)}%`, done: "Done", failed: "Failed", cancelled: "Cancelled" }[j.status];
   return h("div", { class: `job ${j.status}` },
     h("div", { class: "row" }, h("b", { title: j.title }, j.title), h("span", { class: `pill ${j.status}` }, label),
-      isActive(j) ? h("button", { class: "ghost small", onclick: () => api(`/api/jobs/${j.id}/cancel`, { body: {} }).then(pollJobs) }, "Cancel") : null),
+      isActive(j) ? h("button", { class: "ghost small", onclick: () => api(`/api/jobs/${j.id}/cancel`, { body: {} }).then(pollJobs) }, "Cancel") : null,
+      j.status === "failed" && j.retry ? h("button", { class: "ghost small", onclick: () => retryJob(j.id).catch(fail) }, "Retry") : null),
     j.status === "running" ? h("div", { class: "progress" }, h("i", { style: `width:${j.progress * 100}%` })) : null,
     j.message ? h("div", { class: "msg" }, j.message) : null);
+}
+// Imports started from this page: when one ends, show the library as it is now and say what happened.
+function watchImports() {
+  for (const id of state.importing) {
+    const j = state.jobs.find((x) => x.id === id);
+    if (!j) { if (state.jobs.length) state.importing.delete(id); continue; }
+    if (isActive(j)) continue;
+    state.importing.delete(id);
+    loadTracks();
+    if (j.status === "failed") {
+      const t = toast(j.message || "Some music couldn't be added", null, true);
+      t.append(h("button", { onclick: () => { t.remove(); retryJob(j.id).catch(fail); } }, "Retry"));
+    } else if (j.status === "done") toast(j.message || "Done");
+  }
 }
 function renderJobs() {
   const act = state.jobs.filter(isActive), fin = state.jobs.filter((j) => !isActive(j));

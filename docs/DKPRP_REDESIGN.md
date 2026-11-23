@@ -15,7 +15,7 @@ server (`src/server.rs`, axum) embeds `ui/` with rust-embed and serves `/api/*` 
 `#drives`, `#refreshDrives`, `#allDrives`, `input[name=scope]`, `#exportPlaylists`, `#includeStems`,
 `#plan`, `#doExport`, `#exportJob`, `#deckStatus`, `#deckRefresh`, `#otaPick`, `#otaFile`, `#otaJob`,
 `#ports`, `#buildDir`, `#flashBtn`, `#flashJob`, `#settingsForm` (named fields `auto_analyse`,
-`bpm_min`, `bpm_max`, `deck_address`), `#system`, `#history`, `#jobsPanel`, `#jobsList`, `#jobsBtn`,
+`bpm_min`, `bpm_max`), `#system`, `#history`, `#jobsPanel`, `#jobsList`, `#jobsBtn`,
 `#jobsDot`, `#jobsLabel`, `#clearJobs`, `#closeJobs`, `#themeBtn`, `#modal .modal-box`, `#toasts`,
 `#player`, `.tabs button[data-view]`, `.view#view-*`.
 

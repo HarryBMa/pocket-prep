@@ -1176,6 +1176,7 @@ mod export_tests {
         // Library search filters and smart playlists (1.7) and importing from rekordbox and Serato (1.8) use the
         // same database, so they run here too.
         library::filter_test(&tmp);
+        library::import_files_test(&tmp);
         crate::import::library_test(&tmp);
         crate::controllers::data_test();
         crate::import::synthetic_test::run(&tmp);

@@ -83,46 +83,132 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Add files, or every audio file inside folders. Returns new track ids.
+/// What adding music did: new tracks, ones that were already in the library (removed ones come back), and the
+/// files or paths that couldn't be added, each with a plain reason.
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub added: Vec<i64>,
+    pub already: usize,
+    pub restored: usize,
+    pub not_music: usize,
+    pub failed: Vec<(String, String)>,
+}
+
+impl ImportReport {
+    /// One plain sentence for the job list, e.g. "Added 3 tracks. 1 already in the library."
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        let n = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        if !self.added.is_empty() {
+            parts.push(format!("Added {}.", n(self.added.len(), "track", "tracks")));
+        }
+        if self.restored > 0 {
+            parts.push(format!("{} back in the library.", n(self.restored, "removed track", "removed tracks")));
+        }
+        if self.already > 0 {
+            parts.push(format!("{} already in the library.", n(self.already, "track", "tracks")));
+        }
+        if self.not_music > 0 {
+            parts.push(format!("Skipped {} that {} music.", n(self.not_music, "file", "files"), if self.not_music == 1 { "isn't" } else { "aren't" }));
+        }
+        if !self.failed.is_empty() {
+            let list: Vec<String> = self.failed.iter().take(5).map(|(p, why)| {
+                let name = Path::new(p).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
+                format!("{name} ({why})")
+            }).collect();
+            let more = if self.failed.len() > 5 { format!(" and {} more", self.failed.len() - 5) } else { String::new() };
+            parts.push(format!("Couldn't add {}: {}{more}.", n(self.failed.len(), "item", "items"), list.join(", ")));
+        }
+        if parts.is_empty() {
+            return "No music found.".into();
+        }
+        parts.join(" ")
+    }
+}
+
+/// Add files, or every audio file inside folders. Returns new track ids; fails on the first file that can't be added.
 pub fn import_paths(paths: &[String]) -> Result<Vec<i64>> {
+    let r = import_files(paths, &|_, _| {}, &|| false)?;
+    if let Some((p, why)) = r.failed.first() {
+        anyhow::bail!("{p}: {why}");
+    }
+    Ok(r.added)
+}
+
+/// Add files, or every audio file inside folders, one by one: a file that can't be added is listed in the report
+/// and the rest still go in. `progress(fraction, file name)`; `cancelled()` stops between files.
+pub fn import_files(paths: &[String], progress: &dyn Fn(f64, &str), cancelled: &dyn Fn() -> bool) -> Result<ImportReport> {
+    let mut r = ImportReport::default();
     let mut files = Vec::new();
     for p in paths {
-        let p = PathBuf::from(p);
-        if p.is_dir() {
-            walk(&p, &mut files);
-        } else if is_audio(&p) && p.exists() {
-            files.push(p);
+        let pb = PathBuf::from(p);
+        if pb.is_dir() {
+            walk(&pb, &mut files);
+        } else if !pb.exists() {
+            r.failed.push((p.clone(), "not found".into()));
+        } else if is_audio(&pb) {
+            files.push(pb);
+        } else {
+            r.not_music += 1;
         }
     }
     files.sort();
-    let mut new_ids = Vec::new();
-    for f in files {
-        let f = std::fs::canonicalize(&f).unwrap_or(f);
-        let path = clean_path(&f);
-        if let Some(existing) = db::one("SELECT id, deleted FROM tracks WHERE path=?", &[json!(path)])? {
-            if existing["deleted"].as_i64() == Some(1) {
-                db::tx(|c| Ok(c.execute("UPDATE tracks SET deleted=0 WHERE id=?", [existing["id"].as_i64()])?))?;
-            }
-            continue;
+    let total = files.len().max(1) as f64;
+    for (i, f) in files.into_iter().enumerate() {
+        if cancelled() {
+            break;
         }
-        let t = read_tags(&f);
-        let size = std::fs::metadata(&f)?.len() as i64;
-        let tid = db::tx(|c| {
-            c.execute("INSERT INTO tracks(path, title, artist, album, genre, comment, year, track_number,
-                       duration, sample_rate, bitrate, file_size, added_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      params![path, t.title, t.artist, t.album, t.genre, t.comment, t.year, t.track_number,
-                              t.duration, t.sample_rate, t.bitrate, size, db::now()])?;
-            Ok(c.last_insert_rowid())
-        })?;
-        if let Some(art) = extract_artwork(&f, tid) {
-            db::tx(|c| Ok(c.execute("UPDATE tracks SET artwork=? WHERE id=?", params![art, tid])?))?;
+        progress(i as f64 / total, &f.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+        let shown = f.to_string_lossy().to_string();
+        match import_file(&f) {
+            Ok(Added::New(tid)) => r.added.push(tid),
+            Ok(Added::Restored) => r.restored += 1,
+            Ok(Added::Already) => r.already += 1,
+            Err(e) => r.failed.push((shown, plain_reason(&e))),
         }
-        new_ids.push(tid);
     }
-    if !new_ids.is_empty() {
-        db::tx(|c| db::log(c, "import", json!({"count": new_ids.len()}), Some(json!({"kind": "none"}))))?;
+    if !r.added.is_empty() {
+        db::tx(|c| db::log(c, "import", json!({"count": r.added.len()}), Some(json!({"kind": "none"}))))?;
     }
-    Ok(new_ids)
+    Ok(r)
+}
+
+enum Added { New(i64), Restored, Already }
+
+fn import_file(f: &Path) -> Result<Added> {
+    let f = std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+    let path = clean_path(&f);
+    if let Some(existing) = db::one("SELECT id, deleted FROM tracks WHERE path=?", &[json!(path)])? {
+        if existing["deleted"].as_i64() == Some(1) {
+            db::tx(|c| Ok(c.execute("UPDATE tracks SET deleted=0 WHERE id=?", [existing["id"].as_i64()])?))?;
+            return Ok(Added::Restored);
+        }
+        return Ok(Added::Already);
+    }
+    let size = std::fs::metadata(&f)?.len() as i64;
+    // Open it once, so a file that can't be read fails here, not in the library later.
+    std::fs::File::open(&f)?;
+    let t = read_tags(&f);
+    let tid = db::tx(|c| {
+        c.execute("INSERT INTO tracks(path, title, artist, album, genre, comment, year, track_number,
+                   duration, sample_rate, bitrate, file_size, added_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  params![path, t.title, t.artist, t.album, t.genre, t.comment, t.year, t.track_number,
+                          t.duration, t.sample_rate, t.bitrate, size, db::now()])?;
+        Ok(c.last_insert_rowid())
+    })?;
+    if let Some(art) = extract_artwork(&f, tid) {
+        db::tx(|c| Ok(c.execute("UPDATE tracks SET artwork=? WHERE id=?", params![art, tid])?))?;
+    }
+    Ok(Added::New(tid))
+}
+
+/// A reason a person can act on, rather than an OS error code.
+fn plain_reason(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        Some(std::io::ErrorKind::NotFound) => "not found".into(),
+        Some(std::io::ErrorKind::PermissionDenied) => "no permission to read it".into(),
+        _ => format!("{e:#}").chars().take(160).collect(),
+    }
 }
 
 /// canonicalize() gives \\?\C:\... on Windows; store the plain form, as before.
@@ -585,4 +671,28 @@ pub fn filter_test(_tmp: &Path) {
     db::undo(hid).unwrap();
     let after = db::track(id).unwrap().unwrap();
     assert_eq!((&after["genre"], &after["rating"]), (&before["genre"], &before["rating"]));
+}
+
+/// Adding music one file at a time (the import job): a missing path or a non-music file doesn't stop the rest,
+/// a second add finds the track already there, and a removed track comes back.
+#[cfg(test)]
+pub fn import_files_test(tmp: &Path) {
+    let dir = tmp.join("import_job");
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("Job Song.wav");
+    let y = crate::testaudio::music(44100, 5.0, 124.0, 0.1, crate::testaudio::A_MINOR);
+    std::fs::write(&song, crate::testaudio::wav(44100, &y)).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not music").unwrap();
+    let s = |p: &Path| p.to_string_lossy().to_string();
+    let missing = s(&dir.join("Gone.wav"));
+    let r = import_files(&[s(&song), s(&dir.join("notes.txt")), missing.clone()], &|_, _| {}, &|| false).unwrap();
+    assert_eq!((r.added.len(), r.not_music, r.failed.len()), (1, 1, 1), "{r:?}");
+    assert_eq!(r.failed[0], (missing.clone(), "not found".to_string()));
+    assert_eq!(r.summary(), "Added 1 track. Skipped 1 file that isn't music. Couldn't add 1 item: Gone.wav (not found).");
+    assert!(import_paths(&[missing]).is_err(), "import_paths fails on a file it can't add");
+    let again = import_files(&[s(&dir)], &|_, _| {}, &|| false).unwrap();
+    assert_eq!((again.added.len(), again.already, again.summary().as_str()), (0, 1, "1 track already in the library."));
+    remove_tracks(&r.added).unwrap();
+    assert_eq!(import_files(&[s(&song)], &|_, _| {}, &|| false).unwrap().restored, 1);
+    assert_eq!(import_files(&[], &|_, _| {}, &|| false).unwrap().summary(), "No music found.");
 }
