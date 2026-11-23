@@ -266,7 +266,8 @@ fn band_envelopes(y: &[f32], sr: u32) -> [Vec<f64>; 4] {
 /// `first_kick_ms` is the first beat of the first run of eight such beats in a row (null: no such run).
 /// `kicks_before` and `ticks_before` are the share of the beats before it that carry a kick, or the same kind of
 /// rise in the high band (hats, percussion): the marker needs few kicks before it; the high band says whether the
-/// intro is led by percussion or has no beat at all. (Against the mean, not the quietest moment before the beat: a steady noisy band always has
+/// intro is led by percussion or has no beat at all. `kicks_after`: the share of the 64 beats from it that carry a
+/// kick (a kick that keeps going, or one that stops again). (Against the mean, not the quietest moment before the beat: a steady noisy band always has
 /// a quiet moment, and would count as a beat.) `lo` and `hi` are the 150-per-second envelopes; the grid is the
 /// analysis' own.
 pub fn first_kick(lo: &[f64], hi: &[f64], first_beat_ms: f64, period_ms: f64) -> Value {
@@ -291,8 +292,11 @@ pub fn first_kick(lo: &[f64], hi: &[f64], first_beat_ms: f64, period_ms: f64) ->
     let (kick, tick) = (on_beats(lo), on_beats(hi));
     let Some(i) = (0..n.saturating_sub(7)).find(|&i| kick[i..i + 8].iter().all(|k| *k)) else { return json!({"first_kick_ms": null}) };
     let share = |f: &dyn Fn(usize) -> bool| if i == 0 { 0.0 } else { (0..i).filter(|k| f(*k)).count() as f64 / i as f64 };
+    // How steadily the kick keeps going once it is in: the share of the 64 beats from there that carry one.
+    let after = &kick[i..(i + 64).min(n)];
     json!({"first_kick_ms": first_beat_ms + i as f64 * period_ms, "beats_before": i,
-           "kicks_before": share(&|k| kick[k]), "ticks_before": share(&|k| tick[k])})
+           "kicks_before": share(&|k| kick[k]), "ticks_before": share(&|k| tick[k]),
+           "kicks_after": after.iter().filter(|k| **k).count() as f64 / after.len().max(1) as f64})
 }
 
 // ── Waveforms in rekordbox's formats ─────────────────────────────────────────

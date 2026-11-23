@@ -27,9 +27,9 @@
 //!   outro. Off unless switched on: on M-DJCUE (tools/eval_mdjcue.py, 22 Nov) they hit a marked mix point on 22 %
 //!   and 41 % of tracks, under what the analysis' own points do (51 % and 65 %), so they are not a better rule yet.
 //!
-//! **The first-kick marker** (`kick_point`): where the kick drum comes in, when that is after the first bar. It is
-//! shown with the suggestions, as a point to jump to. It is not a cue and is not written to the stick yet: its rule
-//! name is a proposal in contract 0.2 (23 Nov).
+//! **The first-kick marker** (`kick_point`, rule `kick_in`, contract 0.2 §0b): where the kick drum comes in, when that
+//! is after the first bar, on the kick beat (Harry, 23 Nov). A memory cue, apart from the hot cues and the start
+//! cue: placed without asking when the kick entry is clear (see `kick_point`), else a suggestion.
 //!
 //! Rules (Settings, `cue_rules`): each rule name of contract 0.2 on or off, and the gap in bars. `phrase:cooldown`
 //! is off unless switched on (Harry).
@@ -124,6 +124,7 @@ pub fn default_rules() -> Value {
         "phrase:intro": false, "phrase:build": false, "phrase:drop": true, "phrase:breakdown": true, "phrase:bridge": false,
         "phrase:cooldown": false, "phrase:outro": false, "phrase:other": false,
         "section:start": true, "section:drop": true, "section:breakdown": true, "section:outro": true,
+        "kick_in": true,
         "vocal_in": true, "vocal_out": false, "vocal_gap_bars": 2,
         // Place the cue points measured to be accurate without asking (the global off switch of 0.2 §3).
         "auto_place": true,
@@ -164,9 +165,14 @@ pub fn from_phrases(phrases: &[Phrase], rules: &Value) -> Vec<Suggestion> {
     out
 }
 
-/// The first-kick marker sits on the last bar line at or before the first beat that carries a kick.
-/// `true`: on that kick beat itself. The one place to change it.
-const KICK_ON_KICK_BEAT: bool = false;
+/// The first-kick marker sits on the first beat that carries a kick (Harry, 23 Nov). `false`: on the last bar line at
+/// or before it. The one place to change it.
+const KICK_ON_KICK_BEAT: bool = true;
+
+/// Placed without asking when the kick entry is clear: the kick keeps going (at least this share of the 64 beats
+/// after it carry one), hardly any kick before it, and the analysis' own structure agrees (`kick_point`).
+const KICK_SURE_AFTER: f64 = 0.85;
+const KICK_SURE_BEFORE: f64 = 0.10;
 
 /// Where the start cue of a track goes: the grid's first bar line, on every track with a grid (Harry, 23 Nov). A
 /// percussion-led intro is part of the track a DJ mixes with, so the start cue does not wait for the kick; where
@@ -176,23 +182,39 @@ pub fn start_point(g: &Value) -> Option<i64> {
     Some((g["first_beat_ms"].as_f64().unwrap_or(0.0) + g["downbeat_index"].as_f64().unwrap_or(0.0) * period).round() as i64)
 }
 
-/// The first-kick marker: where the kick drum comes in, when that is later than the first bar (ms on the grid `g`).
-/// From the analysis' `kick_in` (analysis::first_kick): eight beats in a row carry a kick, and under a quarter of
-/// the beats before them do. The marker is the bar line at or before the first of them (`KICK_ON_KICK_BEAT`).
+/// The first-kick marker: where the kick drum comes in, when that is later than the first bar, as a memory-cue
+/// suggestion (rule `kick_in`). From the analysis' `kick_in` (analysis::first_kick): eight beats in a row carry a kick,
+/// and under a quarter of the beats before them do. It sits on the first of those beats (`KICK_ON_KICK_BEAT`).
+///
+/// Its confidence is `kicks_after`, the share of the 64 beats from the entry that carry a kick. It is `sure` (placed
+/// without asking) only when all three hold: the confidence is at least `KICK_SURE_AFTER`; at most `KICK_SURE_BEFORE`
+/// of the beats before it carry a kick; and the analysis' own structure agrees: its first section after the intro
+/// does not start more than a bar before the kick (a track whose main part, by the analysis, starts long before the
+/// kick has a kick the detector missed, not a late entry). Otherwise it is a suggestion only.
 /// None: the kick is there from the first bar, there is no clear run of kicks, kicks come and go before it, or the
 /// analysis is from before this was measured.
-pub fn kick_point(a: &Value, g: &Value) -> Option<i64> {
+pub fn kick_point(a: &Value, g: &Value) -> Option<Suggestion> {
     let period = g["period_ms"].as_f64().filter(|p| *p > 0.0)?;
     let first = g["first_beat_ms"].as_f64().unwrap_or(0.0);
     let bpb = g["beats_per_bar"].as_f64().unwrap_or(4.0).max(1.0);
     let down = g["downbeat_index"].as_f64().unwrap_or(0.0);
     let k = &a["kick_in"];
     let beat = ((k["first_kick_ms"].as_f64()? - first) / period).round();
-    if k["kicks_before"].as_f64().unwrap_or(1.0) >= 0.25 {
+    let before = k["kicks_before"].as_f64().unwrap_or(1.0);
+    if before >= 0.25 {
         return None;
     }
     let beat = if KICK_ON_KICK_BEAT { beat } else { down + ((beat - down) / bpb).floor() * bpb };
-    (beat > down).then(|| (first + beat * period).round() as i64)
+    if beat <= down + bpb - 1.0 {
+        return None;   // inside the first bar: the start cue is there already
+    }
+    let ms = first + beat * period;
+    let after = k["kicks_after"].as_f64();
+    let core = a["sections"].as_array().into_iter().flatten().filter(|s| s["kind"].as_str().is_some_and(|k| !k.eq_ignore_ascii_case("intro")))
+        .filter_map(|s| s["start_ms"].as_f64()).fold(f64::INFINITY, f64::min);
+    let agrees = core.is_finite() && core >= ms - bpb * period;
+    let sure = after.is_some_and(|c| c >= KICK_SURE_AFTER) && before <= KICK_SURE_BEFORE && agrees;
+    Some(Suggestion { rule: "kick_in".into(), start_ms: ms.round() as i64, confidence: after, label: "Kick in".into(), hot: false, sure })
 }
 
 /// The analysis' own cue points as hot-cue suggestions, the start first: a start cue on the grid's first bar line of
@@ -366,12 +388,27 @@ pub fn list(track_id: i64) -> Result<Vec<Suggestion>> {
     all.extend(ph);
     all.extend(own);
     all.extend(from_entries(c["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]), &g, &r));
-    let taken: Vec<i64> = library::cues(track_id)?.iter().filter_map(|q| q["start_ms"].as_i64()).collect();
-    Ok(tidy(all, &taken, c["rejected"].as_array().map(Vec::as_slice).unwrap_or(&[]), g["period_ms"].as_f64().unwrap_or(0.0) / 2.0))
+    let cues = library::cues(track_id)?;
+    let taken: Vec<i64> = cues.iter().filter_map(|q| q["start_ms"].as_i64()).collect();
+    let rejected = c["rejected"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut out = tidy(all, &taken, rejected, half);
+    // The kick marker is a memory cue apart from the hot cues: it may share a position with one. Left out when a memory
+    // cue is already there, or the DJ rejected it.
+    if let Some(k) = kick_point(&a, &g).filter(|_| on(&r, "kick_in")) {
+        let near = |t: i64| ((t - k.start_ms).abs() as f64) <= half.max(1.0);
+        let gone = cues.iter().any(|q| q["slot"].as_i64() == Some(0) && q["start_ms"].as_i64().is_some_and(near))
+            || rejected.iter().any(|x| x["rule"] == "kick_in" && x["start_ms"].as_i64().is_some_and(near));
+        if !gone {
+            out.push(k);
+            out.sort_by_key(|s| s.start_ms);
+        }
+    }
+    Ok(out)
 }
 
-/// Places `sure` suggestions as hot cues: in time order into the free slots A-H, lowest first, as many as fit. When
-/// they don't all fit, the start cue is kept first, then drops and breakdowns from the earliest on, the outro last.
+/// Places `sure` suggestions: hot-cue rules in time order into the free slots A-H, lowest first, as many as fit (when
+/// they don't all fit, the start cue is kept first, then drops and breakdowns from the earliest on, the outro last);
+/// memory-cue rules (`kick_in`) as memory cues.
 /// Nothing is placed on a track that has a cue the DJ set, edited, confirmed or imported (`auto` = 0). One history
 /// entry with an Undo. Returns how many were placed.
 pub fn place(track_id: i64, sure: &[Suggestion]) -> Result<usize> {
@@ -383,7 +420,7 @@ pub fn place(track_id: i64, sure: &[Suggestion]) -> Result<usize> {
     let mut rows = vec![];
     let free = 8 - used.len().min(8);
     let rank = |s: &Suggestion| match s.rule.as_str() { "section:start" => 0, "section:outro" => 2, _ => 1 };
-    let mut sorted: Vec<&Suggestion> = sure.iter().collect();
+    let mut sorted: Vec<&Suggestion> = sure.iter().filter(|s| s.hot).collect();
     sorted.sort_by_key(|s| (rank(s), s.start_ms));
     sorted.truncate(free);
     sorted.sort_by_key(|s| s.start_ms);
@@ -392,6 +429,7 @@ pub fn place(track_id: i64, sure: &[Suggestion]) -> Result<usize> {
         used.push(slot);
         rows.push((slot, s));
     }
+    rows.extend(sure.iter().filter(|s| !s.hot).map(|s| (0, s)));
     if rows.is_empty() {
         return Ok(0);
     }
@@ -411,19 +449,34 @@ pub fn place(track_id: i64, sure: &[Suggestion]) -> Result<usize> {
     Ok(rows.len())
 }
 
-/// The automatic cues of a track, once: when it is analysed, or (a track analysed before) when its suggestions are
+/// The rules that can place a cue without asking.
+const AUTO_RULES: [&str; 5] = ["section:start", "section:outro", "phrase:drop", "phrase:breakdown", "kick_in"];
+
+/// The automatic cues of a track, once per rule: when it is analysed, or (a track analysed before) when its suggestions are
 /// first asked for. A cue the DJ deletes afterwards is not placed again. Off with the rule `auto_place`.
 pub fn auto_place(track_id: i64, audio: Option<&clubcraft_audio::AudioBuffer>) -> Result<usize> {
     if rules()["auto_place"] == json!(false) {
         return Ok(0);
     }
-    if compute_with(track_id, audio)?["auto_done"] == json!(true) {
+    // Which rules have had their one go on this track. `auto_done: true` is from before `kick_in` existed.
+    let c = compute_with(track_id, audio)?;
+    let mut done: Vec<String> = c["auto_done_rules"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    if c["auto_done"] == json!(true) && done.is_empty() {
+        done = ["section:start", "section:outro", "phrase:drop", "phrase:breakdown"].map(str::to_string).to_vec();
+    }
+    if AUTO_RULES.iter().all(|r| done.iter().any(|d| d == r)) {
         return Ok(0);
     }
-    let sure: Vec<Suggestion> = list(track_id)?.into_iter().filter(|s| s.sure).collect();
+    let sure: Vec<Suggestion> = list(track_id)?.into_iter().filter(|s| s.sure && !done.contains(&s.rule)).collect();
     let n = place(track_id, &sure)?;
+    // A rule whose point could not be measured yet (an analysis from before `kicks_after`) gets its go later.
+    let a = analysis::load_analysis(track_id);
+    let measured = |r: &str| r != "kick_in" || a.as_ref().is_some_and(|a| a["kick_in"].is_object());
+    let new: Vec<String> = AUTO_RULES.iter().filter(|r| measured(r) && !done.iter().any(|d| d == *r)).map(|r| r.to_string()).collect();
+    done.extend(new);
     let mut c = load_cache(track_id);
     c["auto_done"] = json!(true);
+    c["auto_done_rules"] = json!(done);
     save_cache(track_id, &c)?;
     Ok(n)
 }
@@ -431,9 +484,7 @@ pub fn auto_place(track_id: i64, audio: Option<&clubcraft_audio::AudioBuffer>) -
 pub fn list_json(track_id: i64) -> Result<Value> {
     auto_place(track_id, None)?;
     let free = 8 - library::cues(track_id)?.iter().filter(|q| q["slot"].as_i64().unwrap_or(0) > 0).count();
-    let kick = analysis::load_analysis(track_id).zip(db::track(track_id)?).and_then(|(a, t)| kick_point(&a, &analysis::user_grid(&a, &t)));
-    Ok(json!({"suggestions": list(track_id)?.iter().map(Suggestion::json).collect::<Vec<_>>(), "free_hot_slots": free, "rules": rules(),
-              "kick_in_ms": kick}))
+    Ok(json!({"suggestions": list(track_id)?.iter().map(Suggestion::json).collect::<Vec<_>>(), "free_hot_slots": free, "rules": rules()}))
 }
 
 fn same(s: &Suggestion, v: &Value) -> bool {
@@ -638,24 +689,34 @@ mod tests {
                    [("phrase:drop", 30_000, false), ("phrase:drop", 60_100, true), ("phrase:breakdown", 90_000, true), ("phrase:outro", 120_000, false)]);
     }
 
-    /// The start cue is always on the grid's first bar line. Where the kick comes in later is a marker of its own: on
-    /// the bar line at or before the first kick beat, with or without hats before it; none when the kick is there from
-    /// the first bar, comes and goes before the run, or was not found.
+    /// The start cue is always on the grid's first bar line. Where the kick comes in later is a memory-cue marker on the
+    /// kick beat: placed by itself when the kick keeps going, few kicks came before and the analysis' structure agrees;
+    /// a suggestion when not; nothing when the kick is there from the first bar, comes and goes before, or is not found.
     #[test]
     fn start_cue_and_first_kick_marker() {
         let g = json!({"first_beat_ms": 120.0, "period_ms": 500.0, "downbeat_index": 1, "beats_per_bar": 4});
-        let kick = |k: Value| kick_point(&json!({"kick_in": k}), &g);
+        let sections = json!([{"kind": "Intro", "start_ms": 0.0}, {"kind": "Drop", "start_ms": 16_620.0}]);
+        let kick = |k: Value| kick_point(&json!({"kick_in": k, "sections": sections}), &g).map(|s| (s.start_ms, s.sure, s.hot, s.rule));
         assert_eq!(start_point(&g), Some(620));
-        assert_eq!(start_point(&json!({"period_ms": 0.0})), None);
-        // The kick in at 16.13 s (beat 32 of the grid; bar lines are beats 1, 5, ... 29, 33): the marker is on 14.62 s.
-        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.05, "ticks_before": 0.1})), Some(14_620));
-        // A percussion-led intro (hats on most beats before the kick) has a kick entry all the same.
-        assert_eq!(kick(json!({"first_kick_ms": 16_620.0, "kicks_before": 0.0, "ticks_before": 0.9})), Some(16_620));
-        assert_eq!(kick(json!({"first_kick_ms": 600.0, "kicks_before": 0.0, "ticks_before": 0.0})), None);
-        assert_eq!(kick(json!({"first_kick_ms": 1_640.0, "kicks_before": 0.0, "ticks_before": 0.0})), None, "inside the first bar");
-        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.4, "ticks_before": 0.0})), None);
+        // The kick in on beat 32 (16.12 s), steady, nothing before, the drop a bar later: placed by itself, on the kick beat.
+        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.05, "ticks_before": 0.9, "kicks_after": 0.95})),
+                   Some((16_120, true, false, "kick_in".to_string())));
+        // A kick that stops again, or kicks before it: a suggestion only.
+        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.05, "ticks_before": 0.0, "kicks_after": 0.5})).map(|k| k.1), Some(false));
+        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.2, "ticks_before": 0.0, "kicks_after": 0.95})).map(|k| k.1), Some(false));
+        // The analysis' main part starts long before the kick (as on Ron Trent - Altered States): a suggestion only.
+        let early = kick_point(&json!({"kick_in": {"first_kick_ms": 60_130.0, "kicks_before": 0.05, "ticks_before": 0.3, "kicks_after": 0.98},
+                                       "sections": sections}), &g).unwrap();
+        assert_eq!((early.start_ms, early.sure), (60_120, false));
+        // No structure to agree with, or a measurement from before `kicks_after`: a suggestion only.
+        assert_eq!(kick_point(&json!({"kick_in": {"first_kick_ms": 16_130.0, "kicks_before": 0.0, "kicks_after": 0.95}}), &g).map(|k| k.sure), Some(false));
+        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.0})).map(|k| k.1), Some(false));
+        // None: kick from the first bar, kicks come and go before, not found.
+        assert_eq!(kick(json!({"first_kick_ms": 600.0, "kicks_before": 0.0, "kicks_after": 1.0})), None);
+        assert_eq!(kick(json!({"first_kick_ms": 2_100.0, "kicks_before": 0.0, "kicks_after": 1.0})), None, "inside the first bar");
+        assert_eq!(kick(json!({"first_kick_ms": 16_130.0, "kicks_before": 0.4, "kicks_after": 1.0})), None);
         assert_eq!(kick(json!({"first_kick_ms": null})), None);
-        assert_eq!(kick_point(&json!({}), &g), None);
+        assert!(kick_point(&json!({}), &g).is_none());
         // The start cue does not follow the kick.
         let s = from_analysis(&json!({"kick_in": {"first_kick_ms": 16_130.0, "kicks_before": 0.0, "ticks_before": 0.0}, "auto_cues": [{"label": "Outro", "start_ms": 200_000.0}]}), &g, &default_rules());
         assert_eq!(s.iter().map(|x| (x.rule.as_str(), x.start_ms, x.sure)).collect::<Vec<_>>(), [("section:start", 620, true), ("section:outro", 200_000, true)]);
@@ -697,8 +758,9 @@ mod tests {
             let s = tidy(from_phrases(&phrases, &default_rules()), &[], &[], g["period_ms"].as_f64().unwrap_or(0.0) / 2.0);
             let start = start_point(&g).map(|ms| json!({"ms": ms, "how": "bar"}));
             let kick = kick_point(&a, &g);
+            let (kick_ms, kick_sure, kick_conf) = (kick.as_ref().map(|k| k.start_ms), kick.as_ref().map(|k| k.sure), kick.as_ref().and_then(|k| k.confidence));
             std::fs::write(out.join(format!("{name}.suggest.json")), json!({"phrases": phrases.iter().map(Phrase::json).collect::<Vec<_>>(),
-                "suggestions": s.iter().map(Suggestion::json).collect::<Vec<_>>(), "start": start, "kick_in": a["kick_in"], "kick_marker_ms": kick}).to_string()).unwrap();
+                "suggestions": s.iter().map(Suggestion::json).collect::<Vec<_>>(), "start": start, "kick_in": a["kick_in"], "kick_marker_ms": kick_ms, "kick_sure": kick_sure, "kick_confidence": kick_conf}).to_string()).unwrap();
             eprintln!("{} phrases, {} suggestions in {:.1} s: {name}", phrases.len(), s.len(), t.elapsed().as_secs_f64());
         }
     }
@@ -759,6 +821,12 @@ pub fn library_test(tmp: &std::path::Path) {
     let now: Vec<(i64, i64)> = library::cues(tid).unwrap().iter().map(|q| (q["slot"].as_i64().unwrap(), q["start_ms"].as_i64().unwrap())).collect();
     assert_eq!(&now[6..], [(7, 40_000), (8, 50_000)]);
     assert_eq!(place(tid, &[sug("phrase:drop", 58_000, true)]).unwrap(), 0);
+    // The kick marker is a memory cue: it goes in when all eight pads are used, and takes none of them.
+    let kick = Suggestion { rule: "kick_in".into(), start_ms: 16_000, confidence: Some(0.95), label: "Kick in".into(), hot: false, sure: true };
+    assert_eq!(place(tid, &[kick, sug("phrase:drop", 59_000, true)]).unwrap(), 1);
+    let k = library::cues(tid).unwrap().into_iter().find(|q| q["source"] == "auto:kick_in").unwrap();
+    assert_eq!((k["slot"].as_i64(), k["start_ms"].as_i64(), k["auto"].as_i64()), (Some(0), Some(16_000), Some(1)));
+    assert!(cue_tags(tid).unwrap().iter().any(|q| q["rule"] == "kick_in" && q["kind"] == "memory" && q["source"] == "auto" && q["confidence"] == json!(0.95)));
     db::tx(|c| Ok(c.execute("DELETE FROM cues WHERE track_id=?", [tid])?)).unwrap();
     // Switched on (the default), the analysis runs the placement once; a second analysis places nothing new.
     config::save_settings(json!({"cue_rules": default_rules()}).as_object().unwrap()).unwrap();

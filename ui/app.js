@@ -1484,7 +1484,7 @@ async function saveField(key, value) {
 // The server proposes cues by rule (phrase starts from the phrase model, vocals starting after a gap when the track
 // has stems, mix in / out). They are listed apart from the track's cues, each with its rule; nothing is a cue
 // until it is confirmed. A hot-cue suggestion takes the lowest free pad, or is a memory cue when all eight are used.
-const RULE_NAMES = { "section:start": "Start", "section:drop": "First drop", "section:breakdown": "Breakdown after it", "section:outro": "Outro start",
+const RULE_NAMES = { "section:start": "Start", kick_in: "Kick comes in", "section:drop": "First drop", "section:breakdown": "Breakdown after it", "section:outro": "Outro start",
   mix_in: "Mix in", mix_out: "Mix out", vocal_in: "Vocals start after a gap", vocal_out: "Vocals stop before a gap",
   "phrase:intro": "Intro", "phrase:build": "Build", "phrase:drop": "Drop", "phrase:breakdown": "Breakdown", "phrase:bridge": "Bridge",
   "phrase:cooldown": "Cooldown", "phrase:outro": "Outro", "phrase:other": "Other phrase" };
@@ -1510,7 +1510,7 @@ function suggestionList(t) {
   const head = secH("Suggested cues", h("span", { class: "spacer" }),
     h("button", { class: "ghost small", disabled: busy || !t.analysed_at, title: t.analysed_at ? "Look for cue points by the rules below. Nothing is added until you confirm it" : "Analyse the track first",
                   onclick: () => loadSuggestions() }, busy ? "Looking…" : s ? "Look again" : "Suggest cues"));
-  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "A start cue, accurate drops and breakdowns and the outro are placed as hot cues by themselves. Other phrase starts and vocals starting after a gap (with stems) are offered here; you confirm each one."));
+  if (!s) return h("div", { class: "mem" }, head, h("div", { class: "muted", style: "font-size:12px" }, "A start cue, accurate drops and breakdowns and the outro are placed as hot cues by themselves, and a memory cue where the kick comes in when that is clear. Other phrase starts and vocals starting after a gap (with stems) are offered here; you confirm each one."));
   const rows = s.suggestions.map((x) => h("div", { class: "mem-row" },
     h("span", { class: "m", title: x.hot ? (s.free_hot_slots ? "Becomes a hot cue" : "All eight hot cues are used: becomes a memory cue") : "Becomes a memory cue" }, x.hot && s.free_hot_slots ? "H" : "M"),
     h("span", { class: "t" }, fmtMs(x.start_ms), h("span", { class: "muted" }, ` · ${RULE_NAMES[x.rule] || x.rule}${x.confidence != null ? ` · ${Math.round(x.confidence * 100)} %` : ""}`)),
@@ -1524,11 +1524,7 @@ function suggestionList(t) {
     h("label", { title: "How long the vocals must have been silent before a start counts" }, "Gap ",
       h("input", { type: "number", min: 1, max: 16, step: 1, value: s.rules.vocal_gap_bars, style: "width:3.5em", onchange: (e) => saveCueRule("vocal_gap_bars", +e.target.value || 2) }), " bars"),
     h("button", { class: "ghost small", title: "Offer the rejected suggestions again", onclick: () => loadSuggestions({ reset: true }) }, "Offer rejected again"));
-  // Where the kick comes in after the first bar: a point to jump to, not a cue (it is not written to the drive yet).
-  const kick = s.kick_in_ms != null ? h("div", { class: "mem-row", title: "The bar where the kick drum comes in. The start cue stays on the first bar; this is shown for you to jump to or set a cue on by hand." },
-    h("span", { class: "m" }, "K"), h("span", { class: "t" }, fmtMs(s.kick_in_ms), h("span", { class: "muted" }, " · Kick comes in")),
-    h("button", { class: "ghost small", onclick: () => { player.currentTime = s.kick_in_ms / 1000; } }, "Jump")) : null;
-  return h("div", { class: "mem" }, head, kick,
+  return h("div", { class: "mem" }, head,
     rows.length ? rows : h("div", { class: "muted", style: "font-size:12px" }, t.stem_files?.length ? "Nothing to suggest by the rules that are on" : "Nothing to suggest by the rules that are on (vocal cues need stems)"),
     rules);
 }

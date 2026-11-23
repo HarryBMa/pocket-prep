@@ -258,14 +258,17 @@ def main():
         km = a.get("_suggest", {}).get("kick_marker_ms")
         if km is not None:
             ticks = a.get("_suggest", {}).get("kick_in", {}).get("ticks_before", 0)
-            moved.append((km / 1000.0 - bar, bar, km / 1000.0, round((km / 1000.0 - bar) * 1000.0 / a["period_ms"]), ticks, name))
+            sure = a.get("_suggest", {}).get("kick_sure")
+            conf = a.get("_suggest", {}).get("kick_confidence")
+            moved.append((km / 1000.0 - bar, bar, km / 1000.0, round((km / 1000.0 - bar) * 1000.0 / a["period_ms"]), ticks, name, sure, conf))
     print()
     print("Start cue on %d tracks: %d on the grid's first bar line, %d elsewhere" % (len(tracks), how["bar"], how["kick"] + how["unclear"]))
-    print("First-kick marker (where the kick comes in after the first bar): %d of %d tracks; %d of them after an intro with hats or "
-          "percussion on the grid, %d after an intro without a beat" % (len(moved), len(tracks), sum(m[4] >= 0.25 for m in moved), sum(m[4] < 0.25 for m in moved)))
-    for d, bar, t, beats, ticks, name in sorted(moved):
-        print("  kick in %5.1f s after the start cue (%3d beats, %g bars): start %6.2f s, kick %6.2f s, %s  %s"
-              % (d, beats, beats / 4, bar, t, "percussion before" if ticks >= 0.25 else "no beat before  ", name))
+    print("First-kick marker (memory cue on the kick beat): %d of %d tracks get one placed without asking, %d a suggestion only, %d none"
+          % (sum(1 for m in moved if m[6]), len(tracks), sum(1 for m in moved if not m[6]), len(tracks) - len(moved)))
+    for d, bar, t, beats, ticks, name, sure, conf in sorted(moved, key=lambda m: (not m[6], m[0])):
+        print("  %-10s kick %6.2f s (%3d beats after the start cue at %5.2f s), confidence %s, %s  %s"
+              % ("PLACED" if sure else "suggestion", t, beats, bar, "%.2f" % conf if conf is not None else "-",
+                 "percussion before" if ticks >= 0.25 else "no beat before  ", name))
     auto2 = [len(automatic2(a)) for _, a in good]
     if auto2:
         print("Placed without asking now (+ start cue, + outro): %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two, %d get three or more"
