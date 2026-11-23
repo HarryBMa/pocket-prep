@@ -644,23 +644,23 @@ mod tests {
         assert_eq!((src, g.bpm), ("pulse", 124.0));
     }
 
-    /// The Pulse cross-check: where Pulse and ClubCraft agree (124 BPM) Pulse's grid is used; where Pulse locks 3:4
-    /// (174 BPM synthetic) ClubCraft's grid is kept and the disagreement recorded.
+    /// The Pulse cross-check on real analysis: where PULSE001 finds a steady grid (124 BPM synthetic) its grid is used,
+    /// with its diagnostics; where it finds none (174 BPM synthetic: raw 180.6 BPM, on_grid 0.25, as the deck's
+    /// pulse_cli gives too) ClubCraft's grid and tempo are kept, with no Pulse diagnostics and no disagreement.
+    /// The disagreement rule itself (a 3:4 lock) is covered by `choose_grid_cross_check_rules`.
     #[test]
     fn pulse_cross_check_chooses_the_grid() {
-        let cases = [(124.0, 44100u32, "pulse"), (174.0, 44100, "clubcraft")];
-        for (bpm, sr, want) in cases {
+        for (bpm, sr, want) in [(124.0, 44100u32, "pulse"), (174.0, 44100, "clubcraft")] {
             let y = crate::testaudio::music(sr, 60.0, bpm, 0.1, crate::testaudio::A_MINOR);
             let a = analyse_audio(&AudioBuffer::new(sr, y.clone(), y), None, (85.0, 175.0));
             assert_eq!(a["grid_source"].as_str(), Some(want), "{bpm}@{sr}: pulse {} grid_disagreement {}", a["pulse"], a["grid_disagreement"]);
-            assert!(a["pulse"]["on_grid"].is_number(), "{bpm}@{sr}: pulse diagnostics missing");
-            assert_eq!(a["pulse"]["model"].as_str(), Some("PULSE001"), "{bpm}@{sr}: the model is recorded");
+            assert!(a["grid_disagreement"].is_null(), "{bpm}@{sr}: unexpected disagreement {}", a["grid_disagreement"]);
             if want == "clubcraft" {
-                let d = &a["grid_disagreement"];
-                assert!(d["pulse_bpm"].is_number() && d["clubcraft_bpm"].is_number() && d["ratio"].is_number(), "{bpm}@{sr}: {d}");
+                assert!(a["pulse"].is_null(), "{bpm}@{sr}: PULSE001 found a grid after all: {}", a["pulse"]);
                 assert!((a["bpm"].as_f64().unwrap() - bpm).abs() < 0.05, "{bpm}@{sr}: kept ClubCraft's tempo, got {}", a["bpm"]);
             } else {
-                assert!(a["grid_disagreement"].is_null(), "{bpm}@{sr}: unexpected disagreement {}", a["grid_disagreement"]);
+                assert!(a["pulse"]["on_grid"].is_number(), "{bpm}@{sr}: pulse diagnostics missing");
+                assert_eq!(a["pulse"]["model"].as_str(), Some("PULSE001"), "{bpm}@{sr}: the model is recorded");
                 for k in ["tempo_doubt", "bar_doubt"] {
                     let v = a["pulse"][k].as_f64().unwrap_or(-1.0);
                     assert!((0.0..=1.0).contains(&v), "{bpm}@{sr}: pulse.{k} = {}", a["pulse"][k]);

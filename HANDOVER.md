@@ -132,11 +132,10 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   are in `C:\Users\Harry\pulse_dump` (decoded music: never commit them).
 - **Harry's library after the VERSION 7 re-analysis** (14 Nov, 28 tracks): grid_source pulse 28, clubcraft 0,
   disagreements 0; tempo flag 0, bar-line flag 2 (#58 I See You 35 %, #51 Coming Back For More 47 %).
-- **Known test failure:** `pulse_cross_check_chooses_the_grid` (ported from the old pulse-grid branch) expects PULSE001 to
-  lock 3:4 on the 174 BPM synthetic signal and a recorded disagreement. p13 finds no steady grid there (pulse_cli
-  agrees: raw 180.6 BPM, on_grid 0.25), so ClubCraft's grid is used without a disagreement. The rule itself is covered
-  by `choose_grid_cross_check_rules` (made-up PULSE001 results, including a 3:4 lock). Decide whether to change the
-  174 case or find a signal p13 locks 3:4 on.
+- **174 BPM synthetic (24 Nov):** `pulse_cross_check_chooses_the_grid` used to expect PULSE001 to lock 3:4 on the 174 BPM
+  synthetic signal and record a disagreement. PULSE001 finds no steady grid there (pulse_cli agrees: raw 180.6 BPM,
+  on_grid 0.25), so the test now expects ClubCraft's grid and tempo with no Pulse diagnostics and no disagreement. The
+  3:4 rule itself is covered by `choose_grid_cross_check_rules` (made-up PULSE001 results).
 
 ## Card format decisions
 - Audio files are copied **byte for byte**, never transcoded or resampled. The PDB sample_rate,

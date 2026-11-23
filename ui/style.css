@@ -551,9 +551,13 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 .pair-code b { font-family: var(--f-display); font-size: 18px; letter-spacing: .08em; margin: 0 2px; }
 .dev-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
 .settings-grid { display: grid; grid-template-columns: minmax(300px, 460px) minmax(0, 1fr); gap: 12px; align-items: start; }
-.form fieldset { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; }
+.form fieldset { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .form legend { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; padding: 0; margin-bottom: 8px; }
-.form label.check { flex-direction: row; font-size: 13px; color: var(--ink); }
+/* Label above its field, the field as wide as the panel (a long option no longer pushes a select out of it). */
+.form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink-2); font-weight: 500; }
+.form label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); }
+.kv > .note { grid-column: 1 / -1; }
+.row-btns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .form .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .form-foot { display: flex; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 10px; }
 .history { font-size: 13px; max-height: calc(100vh - 260px); overflow: auto; }
