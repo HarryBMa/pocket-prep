@@ -1101,6 +1101,8 @@ mod export_tests {
         crate::sampler::tests::assert_card_kit(&read(&format!("POCKETDECK/samplers/{kit_id}.json")));
         assert!(sounds.iter().all(|s| card.join(s.trim_start_matches('/')).exists()));
         assert_eq!(read(&format!("POCKETDECK/samplers/{kit_id}.json"))["min_reader"], 1);
+        let kit_bytes = std::fs::metadata(card.join(format!("POCKETDECK/samplers/{kit_id}.json"))).unwrap().len();
+        assert!(kit_bytes < 8 * 1024, "a kit file is about 6 KB, far under the deck's 64 KB limit: {kit_bytes}");
         // The DJ leaves the kit off: the plan says so and counts nothing for it, the export removes it from the stick;
         // undo puts it back on.
         let (_, hid_off) = crate::sampler::set_on_stick(&kit_id, false).unwrap();

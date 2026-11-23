@@ -308,11 +308,12 @@ pub fn write_card(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
             }
         }
         let rel = format!("{CARD_DIR}/{}.json", k.id);
-        write_atomic(&root.join(&rel), serde_json::to_string_pretty(&card_json(k, &|sha| on_card.contains(sha)))?.as_bytes())?;
+        // Compact (a full kit is about 6 KB; pretty-printed the 1024 velocities would triple it against the 64 KB limit).
+        write_atomic(&root.join(&rel), serde_json::to_string(&card_json(k, &|sha| on_card.contains(sha)))?.as_bytes())?;
         written.push(rel);
     }
     let rel = format!("{CARD_DIR}/index.json");
-    write_atomic(&root.join(&rel), serde_json::to_string_pretty(&card_index(&kits))?.as_bytes())?;
+    write_atomic(&root.join(&rel), serde_json::to_string(&card_index(&kits))?.as_bytes())?;
     written.push(rel);
     Ok((written, problems))
 }
@@ -326,7 +327,7 @@ pub fn plan() -> Value {
     let mut seen = std::collections::HashSet::new();
     let mut bytes = 0u64;
     for k in &on {
-        bytes += serde_json::to_string_pretty(&card_json(k, &|_| true)).map(|s| s.len() as u64).unwrap_or(0);
+        bytes += serde_json::to_string(&card_json(k, &|_| true)).map(|s| s.len() as u64).unwrap_or(0);
         for s in k.lanes.iter().filter_map(|l| l.sample.as_ref()) {
             if seen.insert(s.sha1.clone()) {
                 bytes += std::fs::metadata(sample_path(&s.sha1)).map(|m| m.len()).unwrap_or(0);
