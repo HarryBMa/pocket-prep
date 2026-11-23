@@ -259,14 +259,14 @@ fn band_envelopes(y: &[f32], sr: u32) -> [Vec<f64>; 4] {
 
 // ── Where the beat starts ────────────────────────────────────────────────────
 
-/// Where the kick drum comes in, for the start cue (suggest.rs): `{first_kick_ms, kicks_before, ticks_before}`.
+/// Where the kick drum comes in, for the first-kick marker (suggest.rs): `{first_kick_ms, kicks_before, ticks_before}`.
 ///
 /// A beat of the grid "carries a kick" when the low band (under 200 Hz) rises on it: the loudest 60 ms from the beat
 /// are at least twice the mean level of the 70 ms before it, and at least 30 % of the track's usual on-beat level.
 /// `first_kick_ms` is the first beat of the first run of eight such beats in a row (null: no such run).
 /// `kicks_before` and `ticks_before` are the share of the beats before it that carry a kick, or the same kind of
-/// rise in the high band (hats, percussion): a start cue is moved there only when both are low, i.e. the intro
-/// really has no beat. (Against the mean, not the quietest moment before the beat: a steady noisy band always has
+/// rise in the high band (hats, percussion): the marker needs few kicks before it; the high band says whether the
+/// intro is led by percussion or has no beat at all. (Against the mean, not the quietest moment before the beat: a steady noisy band always has
 /// a quiet moment, and would count as a beat.) `lo` and `hi` are the 150-per-second envelopes; the grid is the
 /// analysis' own.
 pub fn first_kick(lo: &[f64], hi: &[f64], first_beat_ms: f64, period_ms: f64) -> Value {
@@ -489,7 +489,7 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
         // planner, from the sections and the grid. The DJ can move them per track (tracks.mix_in_ms / mix_out_ms).
         "mix_in_ms": ms(clubcraft_core::planner::default_mix_in(&r)),
         "mix_out_ms": ms(clubcraft_core::planner::default_mix_out(&r)),
-        // Where the kick comes in after an intro without a beat (the start cue goes there, suggest.rs).
+        // Where the kick comes in (the first-kick marker, suggest.rs).
         "kick_in": first_kick(&lo, &hi, first * 1000.0, beat * 1000.0),
         "sections": r.sections.iter().map(|s| json!({
             "kind": s.kind.label(), "start_ms": ms(s.start), "end_ms": ms(s.end), "bars": s.bars, "energy": s.energy,

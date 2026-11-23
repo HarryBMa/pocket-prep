@@ -1524,7 +1524,11 @@ function suggestionList(t) {
     h("label", { title: "How long the vocals must have been silent before a start counts" }, "Gap ",
       h("input", { type: "number", min: 1, max: 16, step: 1, value: s.rules.vocal_gap_bars, style: "width:3.5em", onchange: (e) => saveCueRule("vocal_gap_bars", +e.target.value || 2) }), " bars"),
     h("button", { class: "ghost small", title: "Offer the rejected suggestions again", onclick: () => loadSuggestions({ reset: true }) }, "Offer rejected again"));
-  return h("div", { class: "mem" }, head,
+  // Where the kick comes in after the first bar: a point to jump to, not a cue (it is not written to the drive yet).
+  const kick = s.kick_in_ms != null ? h("div", { class: "mem-row", title: "The bar where the kick drum comes in. The start cue stays on the first bar; this is shown for you to jump to or set a cue on by hand." },
+    h("span", { class: "m" }, "K"), h("span", { class: "t" }, fmtMs(s.kick_in_ms), h("span", { class: "muted" }, " · Kick comes in")),
+    h("button", { class: "ghost small", onclick: () => { player.currentTime = s.kick_in_ms / 1000; } }, "Jump")) : null;
+  return h("div", { class: "mem" }, head, kick,
     rows.length ? rows : h("div", { class: "muted", style: "font-size:12px" }, t.stem_files?.length ? "Nothing to suggest by the rules that are on" : "Nothing to suggest by the rules that are on (vocal cues need stems)"),
     rules);
 }

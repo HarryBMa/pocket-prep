@@ -134,8 +134,8 @@ def automatic2(a, start_on_bar=False):
 
 
 RULES_IN = {
-    "2.2 automatic now: start where the kick comes in": automatic2,
-    "2.2 automatic at ac22940: start on the bar line": lambda a: automatic2(a, True),
+    "2.2 automatic now: start on the first bar line": automatic2,
+    "2.2 automatic at ac22940 (same rule)": lambda a: automatic2(a, True),
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_in rule (off by default)": lambda a: sug(a, {"mix_in"}),
@@ -155,8 +155,8 @@ RULES_IN = {
     "baseline: every 16-bar line, first 64 bars": lambda a: lines(a, 16)[:5],
 }
 RULES_OUT = {
-    "2.2 automatic now: start where the kick comes in": automatic2,
-    "2.2 automatic at ac22940: start on the bar line": lambda a: automatic2(a, True),
+    "2.2 automatic now: start on the first bar line": automatic2,
+    "2.2 automatic at ac22940 (same rule)": lambda a: automatic2(a, True),
     "2.2 automatic, no action (both analyses agree)": automatic,
     "2.2 Confirm all, default rules": confirm_all,
     "2.2 mix_out rule (off by default)": lambda a: sug(a, {"mix_out"}),
@@ -253,15 +253,19 @@ def main():
         t, h = start_cue(a)
         bar = a["phrases"]["first_downbeat_ms"] / 1000.0
         if h == "kick" and t - bar < 0.01:
-            h = "bar"                      # the kick comes in inside the first bar: the cue is where it was
+            h = "bar"
         how[h] += 1
-        if h == "kick":
-            moved.append((t - bar, bar, t, round((t - bar) * 1000.0 / a["period_ms"]), name))
+        km = a.get("_suggest", {}).get("kick_marker_ms")
+        if km is not None:
+            ticks = a.get("_suggest", {}).get("kick_in", {}).get("ticks_before", 0)
+            moved.append((km / 1000.0 - bar, bar, km / 1000.0, round((km / 1000.0 - bar) * 1000.0 / a["period_ms"]), ticks, name))
     print()
-    print("Start cue on %d tracks: %d on the first bar line (the kick is there from the first bar), %d moved to the bar line where "
-          "the kick comes in after a beatless intro, %d unclear and left on the first bar line" % (len(tracks), how["bar"], how["kick"], how["unclear"]))
-    for d, bar, t, beats, name in sorted(moved):
-        print("  moved %5.1f s (%3d beats, %g bars): %6.2f s -> %6.2f s  %s" % (d, beats, beats / 4, bar, t, name))
+    print("Start cue on %d tracks: %d on the grid's first bar line, %d elsewhere" % (len(tracks), how["bar"], how["kick"] + how["unclear"]))
+    print("First-kick marker (where the kick comes in after the first bar): %d of %d tracks; %d of them after an intro with hats or "
+          "percussion on the grid, %d after an intro without a beat" % (len(moved), len(tracks), sum(m[4] >= 0.25 for m in moved), sum(m[4] < 0.25 for m in moved)))
+    for d, bar, t, beats, ticks, name in sorted(moved):
+        print("  kick in %5.1f s after the start cue (%3d beats, %g bars): start %6.2f s, kick %6.2f s, %s  %s"
+              % (d, beats, beats / 4, bar, t, "percussion before" if ticks >= 0.25 else "no beat before  ", name))
     auto2 = [len(automatic2(a)) for _, a in good]
     if auto2:
         print("Placed without asking now (+ start cue, + outro): %.1f per track, median %d, most %d; %d of %d tracks get none, %d get one, %d get two, %d get three or more"
