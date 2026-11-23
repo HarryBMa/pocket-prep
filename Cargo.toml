@@ -33,6 +33,7 @@ blake3 = "1"                                        # fingerprint of the export.
 zip = { version = "0.6", default-features = false, features = ["deflate"] }  # DECK001 firmware ZIPs: check them as the deck does
 getrandom = "0.2"                                   # DECK001 pairing key (DKPRP LINK)
 sha2 = "0.10"                                       # the fetched stems model against the hash the build pinned
+sha1 = "0.10"                                       # sampler samples are named by the SHA-1 of their WAV (DECK001 card format)
 claxon = "0.4"                                      # reading stem files back (pure-Rust FLAC decoder)
 
 # Analysis (beat grid, key, energy, sections, auto cues), decoding and stem separation come

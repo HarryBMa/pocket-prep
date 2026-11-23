@@ -6992,6 +6992,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "sysinfo 0.33.1",
  "tauri",

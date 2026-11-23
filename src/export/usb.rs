@@ -16,6 +16,10 @@
 //!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
 //!   POCKETDECK/osc.json                    show automation: OSC targets, and which lane file belongs to which track
 //!   POCKETDECK/osc/xxxxxxxx.json           OSC lanes of one track (docs/OSC.md; only tracks that have lanes)
+//!   POCKETDECK/samplers/index.json         sampler kits for the DECK001 sampler deck (src/sampler.rs; contract 0.4):
+//!   POCKETDECK/samplers/<id>.json          the index, one file per kit, and its samples (16-bit 44.1 kHz WAV,
+//!   POCKETDECK/samplers/samples/<sha1>.wav <= 15 s). The kits the DJ chose, at most 64. Sampler code in this file stays
+//!   in the places marked "Sampler kits (0.4)" (plan, export_to, remove_stale) so feat/pcm-export rebases cleanly.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
@@ -295,6 +299,9 @@ pub fn plan(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool) -> Re
             need += std::fs::metadata(stems::stem_file(t["id"].as_i64().unwrap_or(0))).map(|m| m.len()).unwrap_or(0);
         }
     }
+    // Sampler kits (0.4): the kits the DJ chose go on the card whatever the track scope; their bytes count.
+    let samplers = crate::sampler::plan();
+    need += samplers["bytes"].as_u64().unwrap_or(0);
     let free = free_space(Path::new(root));
     // One playlist as the scope: the plan is also a set check (order, transitions, load).
     let set = match playlist_ids {
@@ -310,7 +317,7 @@ pub fn plan(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool) -> Re
         "set": set,
         "tracks": tracks.len(), "playlists": pls.len(), "bytes": need, "free": free, "fits": (need as f64) < free as f64 * 0.98,
         "unanalysed": tracks.iter().filter(|t| t["analysed_at"].is_null()).count(),
-        "with_stems": tracks.iter().filter(|t| t["stems"] == "done").count(), "removes": removes,
+        "with_stems": tracks.iter().filter(|t| t["stems"] == "done").count(), "removes": removes, "samplers": samplers,
         "warnings": warnings(&tracks), "details": details(&tracks, include_stems), "target_problem": target_problem(Path::new(root)),
         "foreign_library": foreign_library(Path::new(root)),
     }))
@@ -640,6 +647,10 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     // it to keep the lane files it names and remove the rest of POCKETDECK/osc.
     std::fs::write(pd.join("osc.json"), serde_json::to_string_pretty(&json!({
         "version": 1, "targets": crate::osc::card_targets(), "tracks": osc_index}))?)?;
+    // Sampler kits (0.4): the kits the DJ chose, with their samples. Written before remove_stale, which keeps exactly these.
+    progress(0.96, "Writing sampler kits");
+    let (sampler_files, sampler_problems) = crate::sampler::write_card(&root)?;
+    let n_kits = sampler_files.iter().filter(|f| f.ends_with(".json") && !f.ends_with("index.json")).count();
     // Everything that names files on the card (stems.json above, any other index) is written before this point:
     // remove_stale keeps only what this export wrote or those indexes point at.
     progress(0.97, "Removing what is no longer exported");
@@ -651,6 +662,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     keep.extend(artwork_rows.iter().flat_map(|(_, p)| [p.trim_start_matches('/').to_string(), p.trim_start_matches('/').replace(".jpg", "_m.jpg")]));
     keep.extend(stem_manifest.values().filter_map(|v| v["file"].as_str().map(|f| f.trim_start_matches('/').to_string())));
     keep.extend(pls.iter().filter(|p| p["is_folder"].as_i64() != Some(1)).map(|p| format!("POCKETDECK/sets/{}.json", p["id"].as_i64().unwrap_or(0))));
+    keep.extend(sampler_files);                                    // Sampler kits (0.4)
     let removed = remove_stale(&root, &keep, &kept, &mut audio_files);
     let warn = warnings(&tracks);
     progress(0.98, "Reading the card back");
@@ -661,6 +673,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         "exported_at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "tracks": tracks.len() - skipped, "playlists": pls.len(), "copied": copied,
         "missing_files": skipped, "stems": n_stems, "warnings": warn, "removed": removed,
+        "samplers": n_kits, "sampler_problems": sampler_problems,  // Sampler kits (0.4)
         // Lets the next export tell whether export.pdb is still ours (see foreign_library).
         "pdb_blake3": blake3::hash(&pdb_bytes).to_hex().to_string(), "pdb_size": pdb_bytes.len(),
         // Track id -> its audio file on the card, so the next export can remove copies it no longer writes.
@@ -682,7 +695,8 @@ fn id_in_name(name: &str) -> Option<i64> {
 
 /// Remove what earlier exports left on the card that this export no longer writes: tracks removed
 /// from the library or left out of this export, the old copy after an artist or album rename, stems
-/// and artwork no longer exported, sets of deleted playlists, and lane files no index points at.
+/// and artwork no longer exported, sets of deleted playlists, lane files no index points at, and sampler
+/// kits and samples no longer in the library.
 /// Otherwise the deck, which finds tracks by scanning the card, would still show them.
 ///
 /// Only DKPRP's own files go. The card is ours (export_to checks foreign_library first). Per-track
@@ -750,6 +764,17 @@ fn remove_stale(root: &Path, keep: &[String], kept: &[i64], audio_files: &mut Ma
     for group in &anlz_groups {
         sweep(group, &id_in_name, kept);
         let _ = std::fs::remove_dir(root.join(group));   // only if it is empty now
+    }
+    // Sampler kits (0.4): only files named like kit ids (k<hex>.json) or samples (<sha1>.wav) that this export didn't
+    // write; index.json is always rewritten, and nothing else in POCKETDECK/samplers is touched.
+    for (dir, ours) in [("POCKETDECK/samplers", crate::sampler::is_kit_file as fn(&str) -> bool),
+                        ("POCKETDECK/samplers/samples", crate::sampler::is_sample_file)] {
+        for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.path().is_file() && ours(&name) && !keep.contains(&key(&format!("{dir}/{name}"))) {
+                removed += std::fs::remove_file(e.path()).is_ok() as usize;
+            }
+        }
     }
     removed
 }
@@ -1040,6 +1065,70 @@ mod export_tests {
         let index: Value = serde_json::from_slice(&std::fs::read(card.join("POCKETDECK/osc.json")).unwrap()).unwrap();
         assert_eq!(index["tracks"], json!({}));
         assert!(!card.join(lane_path.trim_start_matches('/')).exists(), "a lane file the index no longer names is removed");
+
+        // Sampler kits (firmware FOUR_DECKS_DESIGN §4.1): a kit with sounds from the track's drums stem, its full mix and a
+        // file reaches POCKETDECK/samplers in the card's shape, the plan lists it, and deleting it removes its files.
+        let kit_id = crate::sampler::tests::data_test(&tmp, tid);
+        let p = plan(&card.to_string_lossy(), None, true).unwrap();
+        assert_eq!((p["samplers"]["kits"][0]["name"].as_str(), p["samplers"]["kits"][0]["sounds"].as_u64()), (Some("House kit"), Some(3)), "{}", p["samplers"]);
+        assert!(p["samplers"]["bytes"].as_u64().unwrap() > 1_000_000, "the 15 s sample counts towards the space");
+        let s = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!((s["samplers"].as_u64(), s["sampler_problems"].clone()), (Some(1), json!([])));
+        let read = |rel: &str| -> Value { serde_json::from_slice(&std::fs::read(card.join(rel.trim_start_matches('/'))).unwrap()).unwrap() };
+        let index = read("POCKETDECK/samplers/index.json");
+        assert_eq!(index, json!({"version": 1, "kits": [{"id": kit_id, "name": "House kit", "file": format!("/POCKETDECK/samplers/{kit_id}.json")}]}));
+        let kit = read(index["kits"][0]["file"].as_str().unwrap());
+        crate::sampler::tests::assert_card_kit(&kit);
+        assert_eq!((kit["id"].as_str(), kit["name"].as_str(), kit["swing"].as_f64(), kit["lanes"][0]["release_ms"].as_u64()),
+                   (Some(kit_id.as_str()), Some("House kit"), Some(0.2), Some(350)));
+        assert_eq!(kit["patterns"][0]["steps"][0], json!([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]));
+        let sounds: Vec<String> = kit["lanes"].as_array().unwrap().iter().filter_map(|l| l["sample"].as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect();
+        assert_eq!(sounds.len(), 3);
+        for s in &sounds {
+            let (ch, rate, bits, frames) = crate::sampler::tests::wav_info(&std::fs::read(card.join(s.trim_start_matches('/'))).unwrap());
+            assert!((ch == 1 || ch == 2) && rate == 44_100 && bits == 16 && frames <= 15 * 44_100, "{s}");
+        }
+        // Deleted: the next export removes the kit file and its samples; the index lists no kits.
+        let hid = crate::sampler::delete(&kit_id).unwrap();
+        let s = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(read("POCKETDECK/samplers/index.json")["kits"], json!([]));
+        assert!(!card.join(format!("POCKETDECK/samplers/{kit_id}.json")).exists(), "a deleted kit's file is removed");
+        assert!(std::fs::read_dir(card.join("POCKETDECK/samplers/samples")).unwrap().next().is_none(), "and its samples");
+        assert!(s["removed"].as_u64().unwrap() >= 4, "{s}");
+        // Undo brings it back, files and all.
+        assert!(db::undo(hid).unwrap());
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        crate::sampler::tests::assert_card_kit(&read(&format!("POCKETDECK/samplers/{kit_id}.json")));
+        assert!(sounds.iter().all(|s| card.join(s.trim_start_matches('/')).exists()));
+        assert_eq!(read(&format!("POCKETDECK/samplers/{kit_id}.json"))["min_reader"], 1);
+        // The DJ leaves the kit off: the plan says so and counts nothing for it, the export removes it from the stick;
+        // undo puts it back on.
+        let (_, hid_off) = crate::sampler::set_on_stick(&kit_id, false).unwrap();
+        let p = plan(&card.to_string_lossy(), None, true).unwrap();
+        assert_eq!((p["samplers"]["kits"][0]["on"].as_bool(), p["samplers"]["chosen"].as_u64(), p["samplers"]["bytes"].as_u64()),
+                   (Some(false), Some(0), Some(0)), "{}", p["samplers"]);
+        let s = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!((s["samplers"].as_u64(), read("POCKETDECK/samplers/index.json")["kits"].clone()), (Some(0), json!([])));
+        assert!(!card.join(format!("POCKETDECK/samplers/{kit_id}.json")).exists());
+        assert!(db::undo(hid_off).unwrap());
+        assert!(crate::sampler::plan()["kits"][0]["on"].as_bool().unwrap());
+        // Stale kits from an older export go; files the deck's naming doesn't cover stay, and no temporary file is left.
+        let sp = card.join("POCKETDECK/samplers");
+        let stale_sample = format!("{}.wav", "0f".repeat(20));
+        for f in ["k0123abcd.json".to_string(), format!("samples/{stale_sample}"), "readme.txt".into(), "samples/kick.wav".into()] {
+            std::fs::write(sp.join(f), b"old").unwrap();
+        }
+        let s = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(s["samplers"].as_u64(), Some(1));
+        assert!(!sp.join("k0123abcd.json").exists() && !sp.join("samples").join(&stale_sample).exists(), "stale kit and sample removed");
+        assert!(sp.join("readme.txt").exists() && sp.join("samples/kick.wav").exists(), "only kit-id and SHA-1 names are swept");
+        crate::sampler::tests::assert_card_kit(&read(&format!("POCKETDECK/samplers/{kit_id}.json")));
+        assert!(sounds.iter().all(|s| card.join(s.trim_start_matches('/')).exists()), "current samples kept");
+        let leftovers = |d: &Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
+        assert_eq!(leftovers(&sp) + leftovers(&sp.join("samples")), 0);
+        for f in ["readme.txt", "samples/kick.wav"] {
+            std::fs::remove_file(sp.join(f)).unwrap();
+        }
 
         // Removing what is no longer exported (remove_stale).
         let names_in = |dir: &str| -> Vec<String> {

@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, osc, oscpilot, player, roformer, sets, stems, transitions, vocals};
+use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, osc, oscpilot, player, roformer, sampler, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -394,6 +394,87 @@ async fn osc_audition(Json(b): Json<Value>) -> Json<Value> {
     osc::report(b["track_id"].as_i64().unwrap_or(0), b["position_ms"].as_f64().unwrap_or(0.0), b["playing"].as_bool().unwrap_or(false),
                 b["rate"].as_f64().unwrap_or(1.0), b["seek"].as_bool().unwrap_or(false));
     Json(json!({"ok": true}))
+}
+
+// ── Sampler kits for the DECK001 sampler deck (src/sampler.rs, firmware FOUR_DECKS_DESIGN §4.1) ──
+
+fn bad(e: anyhow::Error) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, e.to_string())
+}
+
+async fn sampler_kits() -> R {
+    blocking(|| Ok(json!({"kits": sampler::kits()?}))).await
+}
+
+/// A new kit `{name}`, or a copy of one `{from: id}`. Undo removes it.
+async fn sampler_new(Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let (kit, hid) = match b["from"].as_str() {
+            Some(id) => sampler::duplicate(id).map_err(bad)?,
+            None => sampler::create(b["name"].as_str().unwrap_or("")).map_err(bad)?,
+        };
+        Ok(json!({"kit": kit, "undo": hid}))
+    }).await
+}
+
+/// Save the editor's copy of a kit (`{kit}`: names, lane settings, steps, swing); one undo per call. Samples change only
+/// through the lane's sample route.
+async fn sampler_put(P(id): P<String>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let kit: sampler::Kit = serde_json::from_value(b["kit"].clone())
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("This kit can't be read: {e}")))?;
+        let (kit, hid) = sampler::update(&id, kit).map_err(bad)?;
+        Ok(json!({"kit": kit, "undo": hid}))
+    }).await
+}
+
+async fn sampler_delete(P(id): P<String>) -> R {
+    blocking(move || Ok(json!({"undo": sampler::delete(&id).map_err(bad)?}))).await
+}
+
+/// Whether the next exports write this kit (`{on}`); the Export view's kit list. One undo.
+async fn sampler_on_stick(P(id): P<String>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let (kit, hid) = sampler::set_on_stick(&id, b["on"].as_bool().unwrap_or(true)).map_err(bad)?;
+        Ok(json!({"kit": kit, "undo": hid}))
+    }).await
+}
+
+/// A lane's sound. `{source}` (a file, or a stretch of a track) converts it as a job (queued, running, done); its result
+/// carries `undo`. `{step: -1 | 1}` does the same with the previous / next file in the folder, or the stretch of the
+/// track before / after. `{clear: true}` empties the lane at once (the steps stay).
+async fn sampler_sample(P((id, lane)): P<(String, usize)>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        let kit = sampler::kit(&id)?.ok_or_else(|| not_found("That kit no longer exists"))?;
+        if lane >= sampler::LANES {
+            return Err(bad(anyhow::anyhow!("A kit has lanes 1 to {}", sampler::LANES)));
+        }
+        if b["clear"].as_bool() == Some(true) {
+            let (kit, hid) = sampler::set_sample(&id, lane, None).map_err(bad)?;
+            return Ok(json!({"kit": kit, "undo": hid}));
+        }
+        let source: sampler::Source = match b["step"].as_i64() {
+            Some(step) => {
+                let s = kit.lanes[lane].sample.as_ref().ok_or_else(|| bad(anyhow::anyhow!("Load a sound on this lane first")))?;
+                sampler::neighbour(&s.source, step as i32).map_err(bad)?
+            }
+            None => serde_json::from_value(b["source"].clone())
+                .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("That sound can't be used: {e}")))?,
+        };
+        let title = format!("Sampler {}, {}: new sound", kit.name, kit.lanes[lane].name);
+        let job = jobs::submit("sampler_sample", &title, "io", None, move |h| {
+            let sample = sampler::make_sample(&source, &|f, m| h.progress(f, m), &|| h.cancelled())?;
+            let label = sample.label.clone();
+            let (_, hid) = sampler::set_sample(&id, lane, Some(sample))?;
+            Ok(Some(json!({"kit_id": id, "lane": lane, "label": label, "undo": hid})))
+        });
+        Ok(json!({"job": job}))
+    }).await
+}
+
+/// A converted sample, for audition in the page.
+async fn sampler_audio(P(sha1): P<String>, req: Request) -> Response {
+    serve_file(sampler::sample_path(&sha1), req).await
 }
 
 // ── Tablet control: the OSC/PILOT layout for DECK001 (src/oscpilot.rs, docs/OSCPILOT.md) ─
@@ -915,6 +996,11 @@ pub fn router() -> Router {
         .route("/api/tracks/{tid}/osc/draft", post(draft_osc))
         .route("/api/osc/audition", post(osc_audition))
         .route("/api/oscpilot/layout", get(get_oscpilot).post(save_oscpilot))
+        .route("/api/sampler/kits", get(sampler_kits).post(sampler_new))
+        .route("/api/sampler/kits/{id}", put(sampler_put).delete(sampler_delete))
+        .route("/api/sampler/kits/{id}/stick", put(sampler_on_stick))
+        .route("/api/sampler/kits/{id}/lanes/{lane}/sample", post(sampler_sample))
+        .route("/api/sampler/samples/{sha1}", get(sampler_audio))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
         .route("/api/import/libraries", get(import_libraries))

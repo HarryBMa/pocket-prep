@@ -8,6 +8,7 @@
 //!   playlist_tracks which tracks are in which playlist, in order
 //!   history         every edit, so changes can be undone and audited
 //!   osc_lanes       show automation: the OSC lanes of a track, as JSON (src/osc.rs, docs/OSC.md)
+//!   sampler_kits    DECK001 sampler kits, one JSON kit per row (src/sampler.rs, firmware FOUR_DECKS_DESIGN §4.1)
 
 use anyhow::Result;
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -60,6 +61,11 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS osc_lanes (
   track_id INTEGER PRIMARY KEY REFERENCES tracks(id),
   lanes TEXT NOT NULL                 -- JSON list of lanes, the format of docs/OSC.md section 1
+);
+CREATE TABLE IF NOT EXISTS sampler_kits (
+  id TEXT PRIMARY KEY,                -- k + hex, also the kit's file name on the card
+  kit TEXT NOT NULL,                  -- JSON: lanes, samples (by SHA-1), patterns (src/sampler.rs Kit)
+  created REAL                        -- keeps kits in the order they were made
 );
 CREATE INDEX IF NOT EXISTS cues_track ON cues(track_id);
 CREATE INDEX IF NOT EXISTS pt_playlist ON playlist_tracks(playlist_id, position);
@@ -358,6 +364,7 @@ pub fn undo(history_id: i64) -> Result<bool> {
                 }
                 crate::osc::touch();             // a playing preview picks up the restored lanes
             }
+            "sampler_kit_restore" => crate::sampler::restore_on(c, &u)?,
             _ => {}
         }
         c.execute("UPDATE history SET undo=NULL WHERE id=?", [history_id])?;

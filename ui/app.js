@@ -95,7 +95,8 @@ function ask(title, value = "", okLabel = "OK") {
     box.replaceChildren(h("h3", {}, title), input,
       h("div", { class: "buttons" }, h("button", { class: "ghost", onclick: () => close(null) }, "Cancel"),
         h("button", { class: "primary", onclick: () => close(input.value.trim()) }, okLabel)));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") close(input.value.trim()); if (e.key === "Escape") { e.stopPropagation(); close(null); } });
+    // preventDefault: the Enter must not also press the button that gets the focus back (it would ask again).
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); close(input.value.trim()); } if (e.key === "Escape") { e.stopPropagation(); close(null); } });
     $("#modal").hidden = false;
     input.focus(); input.select();
   });
@@ -137,6 +138,7 @@ function showView(v) {
   $$(".view").forEach((s) => s.classList.toggle("active", s.id === `view-${v}`));
   if (v === "deck") loadDeck();
   if (v === "settings") { loadSettings(); requestAnimationFrame(drawWavePreview); }   // sized once it is visible
+  if (v === "sampler") samplerShow().catch(fail);                                       // ui/sampler.js
 }
 let cssCache = {};   // colours read from CSS variables; reading them every animation frame is slow
 function applyTheme(t) {
@@ -2662,9 +2664,11 @@ function renderInlineJobs() {
     }
     if (kind === "export" && j.status === "done" && j.result) {
       el.append(h("div", { class: "plan" }, h("b", {}, "Export complete"),
-        h("div", {}, `Exported ${j.result.tracks} tracks (${j.result.copied} files copied), ${j.result.playlists} playlists, ${j.result.stems} with stems.` +
+        h("div", {}, `Exported ${j.result.tracks} tracks (${j.result.copied} files copied), ${j.result.playlists} playlists, ${j.result.stems} with stems` +
+          (j.result.samplers ? `, ${plural(j.result.samplers, "sampler kit")}.` : ".") +
           (j.result.missing_files ? ` ${j.result.missing_files} files were missing and skipped.` : "")),
         cardCheck(j.result.check),
+        ...(j.result.sampler_problems || []).map((x) => h("div", { class: "warn-line" }, icon("alert", "ic sm"), h("span", {}, x))),
         ...deckWarnings(j.result.warnings)));
     }
   }
@@ -2835,7 +2839,9 @@ async function updatePlan() {
         h("dt", {}, "Tracks"), h("dd", {}, String(p.tracks)),
         h("dt", {}, "Playlists"), h("dd", {}, String(p.playlists)),
         h("dt", {}, "With stems"), h("dd", {}, body.include_stems ? String(p.with_stems) : "Stems off"),
-        h("dt", {}, "Size"), h("dd", {}, `up to ${fmtBytes(p.bytes)} (${fmtBytes(p.free)} free)`)),
+        h("dt", {}, "Size"), h("dd", {}, `up to ${fmtBytes(p.bytes)} (${fmtBytes(p.free)} free)`),
+        // Sampler kits: the DJ ticks which go on the stick (ui/sampler.js spPlanKits, POCKETDECK/samplers).
+        h("dt", {}, "Sampler kits"), h("dd", {}, spPlanKits(p.samplers))),
       p.unanalysed ? h("div", { class: "muted" }, `${p.unanalysed} tracks aren't analysed yet; they'll be analysed during the export (slower).`) : null,
       p.set ? setStrip(p.set) : null,
       dryRun(p),
@@ -3038,7 +3044,7 @@ addEventListener("keydown", (e) => {
   const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
   if (!$("#modal").hidden) return;                   // the prompt handles its own keys
   if ((e.ctrlKey || e.metaKey) && e.key === "z" && !typing && state.lastUndo) { e.preventDefault(); doUndo(state.lastUndo); return; }
-  if (e.altKey && e.key >= "1" && e.key <= "4") { e.preventDefault(); showView(["library", "export", "deck", "settings"][+e.key - 1]); return; }
+  if (e.altKey && e.key >= "1" && e.key <= "5") { e.preventDefault(); showView(["library", "export", "deck", "settings", "sampler"][+e.key - 1]); return; }
   if (e.key === "Backspace" && !typing && state.focus) { e.preventDefault(); if (state.sel) return setSel(null); return setFocus(false); }   // back from the open track
   if (e.key === "Escape" && !typing) {
     if (!$("#jobsPanel").hidden) return toggleJobs(false);
@@ -3119,7 +3125,12 @@ function makeResizer(handle, { name, label, cssVar, min, max, edge, defaultPx })
   makeResizer(panelHandle, { name: "panel", label: "Resize the card", cssVar: "--panel-w", min: 280, max: () => Math.max(380, innerWidth - 640), edge: "left", defaultPx: 380 });
 }
 
-async function refreshAll() { await loadPlaylists(); await loadTracks(); if (state.current) openTrack(state.current.id); }
+async function refreshAll() {
+  await loadPlaylists(); await loadTracks();
+  if (state.current) openTrack(state.current.id);
+  if ($("#view-sampler").classList.contains("active")) samplerReload().catch(fail);   // an undo may have changed a kit
+  if (exp.root && exp.plan?.samplers?.kits?.length) updatePlan();                      // or which kits go on the stick
+}
 renderTracks();
 renderDeckPill();
 refreshAll().then(() => {

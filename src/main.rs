@@ -32,6 +32,7 @@ mod osc;
 mod oscpilot;
 mod quality;
 mod roformer;
+mod sampler;
 mod server;
 mod sets;
 mod stems;

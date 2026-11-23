@@ -61,6 +61,10 @@
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
     <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
     <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.17 2.83a2.83 2.83 0 0 0-4 0L4 16l-1 5 5-1L21.17 6.83a2.83 2.83 0 0 0 0-4z"/></symbol>
+    <!-- Sampler (ui/sampler.js), lucide-static 0.460.0: layout-grid (the view), copy, chevron-left -->
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
   </defs>
 </svg>
 
@@ -103,6 +107,7 @@
     <button class="tb theme-btn" id="themeBtn" aria-label="Switch light or dark theme" title="Switch light or dark theme"><svg class="ic sun"><use href="#i-sun"/></svg><svg class="ic moon"><use href="#i-moon"/></svg></button>
     <div class="tabs" role="tablist" aria-label="More views">
       <button role="tab" class="tb" data-view="deck" aria-selected="false" aria-controls="view-deck" aria-label="Deck (Alt+3)" title="Deck (Alt+3)" tabindex="-1" hidden></button>
+      <button role="tab" class="tb" data-view="sampler" aria-selected="false" aria-controls="view-sampler" aria-label="Sampler kits for DECK001 (Alt+5)" title="Sampler kits for DECK001 (Alt+5)" tabindex="-1"><svg class="ic"><use href="#i-grid"/></svg></button>
       <button role="tab" class="tb" data-view="settings" aria-selected="false" aria-controls="view-settings" aria-label="Settings (Alt+4)" title="Settings (Alt+4)" tabindex="-1"><svg class="ic"><use href="#i-settings"/></svg></button>
     </div>
     <!-- Window controls, shown only inside the desktop app (the window has no OS title bar). -->
@@ -220,6 +225,14 @@
       </div>
     </section>
 
+    <!-- SAMPLER: kits for the DECK001 sampler deck (ui/sampler.js, src/sampler.rs) -->
+    <section id="view-sampler" class="view" role="tabpanel" aria-label="Sampler">
+      <div class="page sp-page">
+        <div class="page-head"><button class="tb" data-view="library" aria-label="Back to the library" title="Back (Esc)"><svg class="ic"><use href="#i-arrow-left"/></svg></button><h1>Sampler</h1><span class="tag">DECK001</span></div>
+        <div id="samplerRoot" class="sp-layout"></div>
+      </div>
+    </section>
+
     <!-- SETTINGS -->
     <section id="view-settings" class="view" role="tabpanel" aria-label="Settings">
       <div class="page">
@@ -323,5 +336,6 @@
 <script src="app.js"></script>
 <script src="practice.js"></script>
 <script src="midi.js"></script>
+<script src="sampler.js"></script>
 </body>
 </html>

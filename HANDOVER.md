@@ -80,6 +80,20 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   directly (`player::playhead`), or, with the browser player, follows the page's reports. The export writes
   `POCKETDECK/osc.json` (before `remove_stale`, which keeps only the lane files it names) and `POCKETDECK/osc/<id>.json`.
   `oscpilot.rs` writes the OSC/PILOT tablet layout (Settings → Tablet control) for the `osc_deck_address` setting.
+- `sampler.rs` + `ui/sampler.js`: sampler kits for the DECK001 sampler deck (Sampler view, Alt+5; card format = contract
+  0.4 draft 2 in deck001-orchestra `docs/contracts_v2.md`). Table `sampler_kits` (one JSON kit per row: 8 lanes, 8 patterns
+  of 8 × 16 velocities, swing, `left_off`), undo kind `sampler_kit_restore` (the whole kit as it was). A lane's sound comes
+  from any audio file or a stretch of a library track (section, saved loop, hot cue, selection; mix or one stem), dragged
+  onto the lane with the pointer; it is cut from the source (`decode_native`, or the stems file) and converted as a job (io
+  lane) to 16-bit 44.1 kHz WAV (plain 16-byte `fmt `, no other chunks), ≤ 15 s (3 ms fade at a cut), mono when L = R, and
+  kept by SHA-1 in `<data>/samples/`. A 16-bit 44.1 kHz source is written bit for bit (no dither); anything else is
+  resampled and dithered once. The lane keeps its source, so ←/→ step to the neighbouring file in the folder or the stretch
+  before / after. Audition is Web Audio in the page, with the deck's rules from SamplerDsp (swing on odd ticks in time,
+  A/H/R with the release curve `k = 2^(5|c|) − 1`, MONO 3 ms cut, POLY 8 voices). The export writes the kits the DJ ticks
+  in Export (default all; at most 64, oldest first): `POCKETDECK/samplers/index.json`, `<id>.json` (`min_reader: 1`),
+  `samples/<sha1>.wav`, empty lane `"sample": ""`, each through a temporary file and a rename, before `remove_stale`, whose
+  sweep removes only kit-id- and SHA-1-named files it didn't write. NOT verified: the deck reading a real card (its reader
+  is being written), audition by ear against the deck.
 
 ## Beat grid: PULSE001 with a ClubCraft cross-check (analysis VERSION 7, 14 Nov 2026)
 - **Why:** the deck reads the grid from the stick's PQTZ instead of analysing a prepared track, so the stick should carry
