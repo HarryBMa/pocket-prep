@@ -1,5 +1,5 @@
-//! Sampler kits for the DECK001 sampler deck: contract 0.4 draft 2 (deck001-orchestra docs/contracts_v2.md), from the
-//! firmware's FOUR_DECKS_DESIGN.md §2.4 and §4.1.
+//! Sampler kits: contract 0.4 draft 2 (deck001-orchestra docs/contracts_v2.md). DECK001 plays kits through a sampler
+//! accessory: a pad box plugged into a deck, or a stand-alone sampler.
 //!
 //! A kit is an eight-lane drum machine in the spirit of Syndicate's sequencer deck: each lane has one sample and its
 //! sound settings (pattern length, direction, rate, pitch, volume, attack / hold / release with a release curve, MONO or

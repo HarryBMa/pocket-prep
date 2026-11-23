@@ -396,7 +396,7 @@ async fn osc_audition(Json(b): Json<Value>) -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
-// ── Sampler kits for the DECK001 sampler deck (src/sampler.rs, firmware FOUR_DECKS_DESIGN §4.1) ──
+// ── Sampler kits for DECK001's sampler accessory (src/sampler.rs, contract 0.4) ──
 
 fn bad(e: anyhow::Error) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, e.to_string())

@@ -80,7 +80,8 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   directly (`player::playhead`), or, with the browser player, follows the page's reports. The export writes
   `POCKETDECK/osc.json` (before `remove_stale`, which keeps only the lane files it names) and `POCKETDECK/osc/<id>.json`.
   `oscpilot.rs` writes the OSC/PILOT tablet layout (Settings → Tablet control) for the `osc_deck_address` setting.
-- `sampler.rs` + `ui/sampler.js`: sampler kits for the DECK001 sampler deck (Sampler view, Alt+5; card format = contract
+- `sampler.rs` + `ui/sampler.js`: sampler kits. DECK001 plays kits through a sampler accessory: a pad box plugged into a
+  deck, or a stand-alone sampler (Sampler view, Alt+5; card format = contract
   0.4 draft 2 in deck001-orchestra `docs/contracts_v2.md`). Table `sampler_kits` (one JSON kit per row: 8 lanes, 8 patterns
   of 8 × 16 velocities, swing, `left_off`), undo kind `sampler_kit_restore` (the whole kit as it was). A lane's sound comes
   from any audio file or a stretch of a library track (section, saved loop, hot cue, selection; mix or one stem), dragged

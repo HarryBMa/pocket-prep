@@ -16,7 +16,7 @@
 //!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
 //!   POCKETDECK/osc.json                    show automation: OSC targets, and which lane file belongs to which track
 //!   POCKETDECK/osc/xxxxxxxx.json           OSC lanes of one track (docs/OSC.md; only tracks that have lanes)
-//!   POCKETDECK/samplers/index.json         sampler kits for the DECK001 sampler deck (src/sampler.rs; contract 0.4):
+//!   POCKETDECK/samplers/index.json         sampler kits for DECK001's sampler accessory (src/sampler.rs; contract 0.4):
 //!   POCKETDECK/samplers/<id>.json          the index, one file per kit, and its samples (16-bit 44.1 kHz WAV,
 //!   POCKETDECK/samplers/samples/<sha1>.wav <= 15 s). The kits the DJ chose, at most 64. Sampler code in this file stays
 //!   in the places marked "Sampler kits (0.4)" (plan, export_to, remove_stale) so feat/pcm-export rebases cleanly.

@@ -1,4 +1,5 @@
-// Sampler kits for the DECK001 sampler deck (src/sampler.rs; the card format is the firmware's FOUR_DECKS_DESIGN §4.1).
+// Sampler kits for DECK001's sampler accessory: a pad box plugged into a deck, or a stand-alone sampler (src/sampler.rs;
+// the card format is contract 0.4).
 // A kit is eight lanes, each with one sound and its settings, and eight patterns of 16 steps per lane, with one swing.
 // Sounds come from any audio file, or from a stretch of a library track (a section, a saved loop, a hot cue, the
 // selection; the full mix or one stem): drag it onto a lane. Every edit is saved at once and can be undone. Audition
@@ -187,7 +188,7 @@ function spKitsPanel() {
           h("b", {}, k.name), h("span", { class: "muted" }, (sounds ? plural(sounds, "sound") : "No sounds yet") + (k.left_off ? " · not on the stick" : "")));
       }))
       : null,
-    h("p", { class: "muted small-print" }, "Kits go on the stick with the next export (POCKETDECK/samplers), up to 64; untick one in Export to leave it off. DECK001 loads them on a sampler deck."));
+    h("p", { class: "muted small-print" }, "Kits go on the stick with the next export (POCKETDECK/samplers), up to 64; untick one in Export to leave it off. DECK001 plays kits through a sampler accessory: a pad box plugged into a deck, or a stand-alone sampler."));
 }
 
 // ── Export: which kits go on the stick (contract 0.4: the DJ chooses; all by default, at most 64) ──
@@ -213,7 +214,7 @@ async function spOnStick(k, on) {
 
 function spEmpty() {
   return h("section", { class: "panel sp-editor sp-empty" },
-    h("p", {}, "A kit is eight lanes of sounds and eight 16-step patterns for the DECK001 sampler deck."),
+    h("p", {}, "A kit is eight lanes of sounds and eight 16-step patterns. DECK001 plays kits through a sampler accessory: a pad box plugged into a deck, or a stand-alone sampler."),
     h("p", { class: "muted" }, "Make one, then drag a drop's loop, a stem slice or any audio file onto a lane."),
     h("button", { class: "primary", onclick: () => spNewKit().catch(fail) }, icon("plus"), "New kit"));
 }
