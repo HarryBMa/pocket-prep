@@ -82,7 +82,7 @@ pub(crate) fn from_analysis(a: &Value) -> Option<Value> {
     let doubt = |k: &str| if pulse { a["pulse"][k].clone() } else { Value::Null };
     let mut g = json!({
         "format": "deck001-grid", "version": 2, "min_reader": 2, "file_path": null, "file_size": null,
-        "source": if pulse { "pulse" } else { "clubcraft" }, "model": if pulse { json!(crate::pulse::MODEL) } else { Value::Null },
+        "source": if pulse { "pulse" } else { "clubcraft" }, "model": if pulse { a["pulse"]["model"].as_str().map_or(json!(crate::pulse::MODEL), |m| json!(m)) } else { Value::Null },
         "made_by": concat!("DKPRP ", env!("CARGO_PKG_VERSION")), "made_at": a["analysed_at"].as_f64().unwrap_or_else(db::now) as i64,
         "target_set_by": "auto",
         // bar_doubt is the shared code's v2 (analysis `grid_confidence`), never the v1 value (contract 0.1 §6 P-a).

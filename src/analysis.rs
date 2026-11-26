@@ -451,7 +451,30 @@ pub fn auto_cues(sections: &[clubcraft_core::Section], g: &clubcraft_core::BeatG
 }
 
 /// Analyse decoded audio (and stems, if any) into our analysis JSON. No database access.
+#[cfg(test)]
 pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (f64, f64)) -> Value {
+    analyse_audio_with(audio, stems, bpm_range, None)
+}
+
+/// NEEDLE001's drum stem of the whole track (left, right, rate), asked for only when Pulse found no grid on the mix.
+pub type DrumSource<'a> = &'a dyn Fn() -> Option<(Vec<f32>, Vec<f32>, u32)>;
+
+/// The model name on a grid PULSE001 made from the drum stem (PULSE001 status, 26 Nov: `source` stays pulse).
+pub const DRUMS_MODEL: &str = "PULSE001/drums";
+
+/// PULSE001's drum-stem fallback (PULSE001 status, "Drum-stem fallback", 26 Nov): Pulse on the drum stem with the mix
+/// run's options and constant grids only. Some((bpm, first downbeat s)) when it finds a steady grid; no octave applied.
+fn drum_grid(drums: DrumSource) -> Option<(f64, f64)> {
+    let (l, r, rate) = drums()?;
+    let g = crate::pulse::grid_v2(&l, &r, rate, 0)?;
+    let g: Value = serde_json::from_str(&crate::pulse_grid::check(&g.to_string()).ok()?).ok()?;
+    let seg = g["segments"].get(0)?;
+    let (bpm, t0) = (seg["bpm0"].as_f64()?, seg["t"].as_f64()?);
+    (g["kind"] == "constant" && bpm > 0.0).then(|| (bpm, t0 + g["downbeat_beat"].as_f64().unwrap_or(0.0) * 60.0 / bpm))
+}
+
+/// As `analyse_audio`; `drums` gives the drum stem for PULSE001's fallback when the mix has no Pulse grid.
+pub fn analyse_audio_with(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (f64, f64), drums: Option<DrumSource>) -> Value {
     let mut opts = AnalyzeOptions::default();
     (opts.beat.fold_min, opts.beat.fold_max) = bpm_range;
     let r = clubcraft_analysis::analyze(audio, stems, &opts);
@@ -470,7 +493,13 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     // The shared code's grid for the same audio: bar_doubt v2 and the bar-line alternative (contract 0.1 §6).
     let shared = pulse.as_ref().and_then(|_| crate::pulse::grid_v2(&audio.left, &audio.right, sr, 0));
     let pulse_ms = t_pulse.elapsed().as_secs_f64() * 1000.0;
-    let (g, grid_source, grid_disagreement) = choose_grid(pulse.as_ref(), r.grid.as_ref(), bpm_range);
+    // No steady grid on the mix (the rule pulse_grid_analyze uses too): PULSE001's grid from the drum stem, if any.
+    // A mix grid is never re-checked or replaced; no grid on the stem either stays "no Pulse grid".
+    let t_drums = std::time::Instant::now();
+    let from_drums = if pulse.is_none() { drums.and_then(drum_grid) } else { None };
+    let drums_ms = t_drums.elapsed().as_secs_f64() * 1000.0;
+    let mix_or_drums = pulse.as_ref().map(|p| (p.bpm, p.first_downbeat_s)).or(from_drums);
+    let (g, grid_source, grid_disagreement) = choose_grid(mix_or_drums, r.grid.as_ref(), bpm_range);
     let round3 = |x: f64| (x * 1000.0).round() / 1000.0;
     let pulse_diag = pulse.map(|p| json!({"model": crate::pulse::MODEL, "bpm": p.bpm, "raw_bpm": p.raw_bpm, "on_grid": p.on_grid, "bar_share": p.bar_share,
         "beat_peaks": p.beat_peaks, "halved": p.halved, "grid_activation": p.grid_activation, "bar_vote_margin": p.bar_vote_margin,
@@ -496,7 +525,10 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
             && seg["t"].as_f64().is_some_and(|t| (t - first).abs() < 0.001)
     }).map(|s| json!({"bar_doubt": s["confidence"]["bar_doubt"], "downbeat_alt": s["confidence"]["downbeat_alt"],
                       "downbeat_alt_gap": s["confidence"]["downbeat_alt_gap"], "downbeat_alt_for": s["confidence"]["downbeat_alt_for"]}));
-    let mut pulse_diag = pulse_diag;
+    let mut pulse_diag = pulse_diag.or_else(|| from_drums.map(|(bpm, _)| {
+        // Confidence formulas are fitted on mixes, untested on stems: unknown (null), no bar-line alternative.
+        json!({"model": DRUMS_MODEL, "bpm": bpm, "tempo_doubt": null, "bar_doubt": null, "ms": (pulse_ms + drums_ms).round()})
+    }));
     if let (Some(p), Some(c)) = (pulse_diag.as_mut(), grid_confidence.as_ref()) {
         p["bar_doubt"] = c["bar_doubt"].as_f64().map(round3).map(Value::from).unwrap_or(Value::Null);
     }
@@ -536,7 +568,8 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
 /// Pulse's rare 3:4 lock) ClubCraft's grid is kept and the disagreement returned. With no ClubCraft grid Pulse's is
 /// used; with no steady Pulse grid ClubCraft's. Pulse's tempo is folded into the BPM range by halving or doubling,
 /// which keeps its bar line as the bar line.
-fn choose_grid(pulse: Option<&crate::pulse::PulseGrid>, cc: Option<&clubcraft_core::BeatGrid>, bpm_range: (f64, f64))
+/// `pulse`: PULSE001's (bpm, first downbeat in s), from the mix or the drum stem.
+fn choose_grid(pulse: Option<(f64, f64)>, cc: Option<&clubcraft_core::BeatGrid>, bpm_range: (f64, f64))
     -> (clubcraft_core::BeatGrid, &'static str, Option<Value>) {
     let fold = |bpm: f64, first: f64| {
         let (lo, hi) = bpm_range;
@@ -547,17 +580,17 @@ fn choose_grid(pulse: Option<&crate::pulse::PulseGrid>, cc: Option<&clubcraft_co
         clubcraft_core::BeatGrid::new(b, first)
     };
     match (pulse, cc) {
-        (Some(p), Some(c)) if p.bpm > 0.0 && c.bpm > 0.0 => {
-            let ratio = p.bpm / c.bpm;
+        (Some((bpm, first)), Some(c)) if bpm > 0.0 && c.bpm > 0.0 => {
+            let ratio = bpm / c.bpm;
             if [1.0, 2.0, 0.5].iter().any(|k| (ratio / k - 1.0).abs() <= 0.015) {
-                (fold(p.bpm, p.first_downbeat_s), "pulse", None)
+                (fold(bpm, first), "pulse", None)
             } else {
                 let round = |x: f64, k: f64| (x * k).round() / k;
                 (clubcraft_core::BeatGrid::new(c.bpm, c.downbeat), "clubcraft",
-                 Some(json!({"pulse_bpm": round(p.bpm, 100.0), "clubcraft_bpm": round(c.bpm, 100.0), "ratio": round(ratio, 1000.0)})))
+                 Some(json!({"pulse_bpm": round(bpm, 100.0), "clubcraft_bpm": round(c.bpm, 100.0), "ratio": round(ratio, 1000.0)})))
             }
         }
-        (Some(p), None) if p.bpm > 0.0 => (fold(p.bpm, p.first_downbeat_s), "pulse", None),
+        (Some((bpm, first)), None) if bpm > 0.0 => (fold(bpm, first), "pulse", None),
         _ => (cc.copied().unwrap_or(clubcraft_core::BeatGrid::new(120.0, 0.0)), "clubcraft", None),
     }
 }
@@ -599,7 +632,11 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
     progress(0.3, if stems_ref.is_some() { "Analysing (with stems)" } else { "Analysing" });
     let range = (config::setting_f64("bpm_min").max(40.0), config::setting_f64("bpm_max").max(60.0));
     let before = load_analysis(track_id);
-    let mut a = analyse_audio(&audio, stems_ref.as_ref(), range);
+    let drums = || {
+        progress(0.5, "No grid on the mix: trying the drum stem");
+        crate::stems::needle_drums(track_id, &|_, _| {}, &|| false).map_err(|e| eprintln!("drum stem for track {track_id}: {e:#}")).ok()
+    };
+    let mut a = analyse_audio_with(&audio, stems_ref.as_ref(), range, Some(&drums));
     if a["grid_source"] == "clubcraft" && !a["grid_disagreement"].is_null() {
         eprintln!("track {track_id}: PULSE001 and ClubCraft disagree on the tempo ({}); kept ClubCraft's grid", a["grid_disagreement"]);
     }
@@ -695,28 +732,26 @@ mod tests {
     /// grid folded into the range; a 3:4 lock keeps ClubCraft's and records the disagreement; no Pulse grid keeps ClubCraft's.
     #[test]
     fn choose_grid_cross_check_rules() {
-        let pulse = |bpm: f64| crate::pulse::PulseGrid { bpm, raw_bpm: bpm, first_downbeat_s: 0.25, bar_share: 1.0, on_grid: 1.0,
-            beat_peaks: 100, analysed_s: 60.0, integer_tempo: true, halved: false, beat_parity: 1.0, grid_activation: 0.9,
-            bar_vote_margin: 0.5, phase_offset_s: 0.0, phase_spread_s: 0.0, phase_beats: 0, phase_shift_s: 0.0 };
+        let pulse = |bpm: f64| (bpm, 0.25);
         let cc = clubcraft_core::BeatGrid::new(174.0, 0.1);
         let range = (85.0, 175.0);
-        let (g, src, dis) = choose_grid(Some(&pulse(174.5)), Some(&cc), range);
+        let (g, src, dis) = choose_grid(Some(pulse(174.5)), Some(&cc), range);
         assert_eq!((src, dis.is_none(), g.bpm, g.downbeat), ("pulse", true, 174.5, 0.25));
-        let (g, src, _) = choose_grid(Some(&pulse(87.0)), Some(&cc), range);   // half time agrees; already in range
+        let (g, src, _) = choose_grid(Some(pulse(87.0)), Some(&cc), range);   // half time agrees; already in range
         assert_eq!((src, g.bpm), ("pulse", 87.0));
-        let (g, src, _) = choose_grid(Some(&pulse(64.0)), Some(&clubcraft_core::BeatGrid::new(128.0, 0.0)), range);   // folded up
+        let (g, src, _) = choose_grid(Some(pulse(64.0)), Some(&clubcraft_core::BeatGrid::new(128.0, 0.0)), range);   // folded up
         assert_eq!((src, g.bpm, g.downbeat), ("pulse", 128.0, 0.25));
-        let (g, src, dis) = choose_grid(Some(&pulse(130.5)), Some(&cc), range);   // 3:4 lock
+        let (g, src, dis) = choose_grid(Some(pulse(130.5)), Some(&cc), range);   // 3:4 lock
         assert_eq!((src, g.bpm, g.downbeat), ("clubcraft", 174.0, 0.1));
         let d = dis.expect("disagreement recorded");
         assert_eq!((d["pulse_bpm"].as_f64(), d["clubcraft_bpm"].as_f64(), d["ratio"].as_f64()), (Some(130.5), Some(174.0), Some(0.75)));
-        let (_, src, dis) = choose_grid(Some(&pulse(176.0)), Some(&cc), range);   // 1.15 % off: still agrees
+        let (_, src, dis) = choose_grid(Some(pulse(176.0)), Some(&cc), range);   // 1.15 % off: still agrees
         assert_eq!((src, dis.is_none()), ("pulse", true));
-        let (_, src, dis) = choose_grid(Some(&pulse(177.0)), Some(&cc), range);   // 1.7 % off: disagrees
+        let (_, src, dis) = choose_grid(Some(pulse(177.0)), Some(&cc), range);   // 1.7 % off: disagrees
         assert_eq!((src, dis.is_some()), ("clubcraft", true));
         let (g, src, dis) = choose_grid(None, Some(&cc), range);
         assert_eq!((src, dis.is_none(), g.bpm), ("clubcraft", true, 174.0));
-        let (g, src, _) = choose_grid(Some(&pulse(124.0)), None, range);
+        let (g, src, _) = choose_grid(Some(pulse(124.0)), None, range);
         assert_eq!((src, g.bpm), ("pulse", 124.0));
     }
 
@@ -833,6 +868,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The drum-stem fallback runs only when the mix has no Pulse grid: a mix grid is never re-checked or replaced.
+    #[test]
+    fn drum_fallback_never_touches_a_mix_grid() {
+        let y = crate::testaudio::music(44100, 60.0, 124.0, 0.1, crate::testaudio::A_MINOR);
+        let audio = AudioBuffer::new(44100, y.clone(), y.clone());
+        let asked = std::cell::Cell::new(false);
+        let drums = || { asked.set(true); Some((y.clone(), y.clone(), 44100)) };
+        let a = analyse_audio_with(&audio, None, (85.0, 175.0), Some(&drums));
+        assert!(!asked.get(), "the drum stem was asked for on a track with a mix grid");
+        assert_eq!((a["grid_source"].as_str(), a["pulse"]["model"].as_str()), (Some("pulse"), Some("PULSE001")));
+        // No mix grid (174 BPM synthetic: Pulse abstains), and the stem gives none either: still ClubCraft, no Pulse numbers.
+        let y = crate::testaudio::music(44100, 60.0, 174.0, 0.1, crate::testaudio::A_MINOR);
+        let audio = AudioBuffer::new(44100, y.clone(), y.clone());
+        let silent = || { asked.set(true); Some((vec![0.0; 44100 * 30], vec![0.0; 44100 * 30], 44100)) };
+        let a = analyse_audio_with(&audio, None, (85.0, 175.0), Some(&silent));
+        assert!(asked.get(), "no mix grid: the drum stem is asked for");
+        assert_eq!((a["grid_source"].as_str(), a["pulse"].is_null(), a["grid_confidence"].is_null()), (Some("clubcraft"), true, true));
+        // A steady grid on the stem: a Pulse grid marked PULSE001/drums, doubts null, no alternative; the grid object
+        // carries the model and passes the shared check.
+        let beat = crate::testaudio::music(44100, 60.0, 128.0, 0.1, crate::testaudio::A_MINOR);
+        let stem = || Some((beat.clone(), beat.clone(), 44100));
+        let found = drum_grid(&stem);
+        assert!(found.is_some_and(|(b, _)| (b - 128.0).abs() < 0.05), "Pulse found no 128 BPM grid on the stand-in stem: {found:?}");
+        let a = analyse_audio_with(&audio, None, (85.0, 175.0), Some(&stem));
+        assert_eq!((a["pulse"]["model"].as_str(), a["pulse"]["tempo_doubt"].is_null(), a["pulse"]["bar_doubt"].is_null()), (Some(DRUMS_MODEL), true, true));
+        assert!(a["grid_confidence"].is_null());
+        // 128 against ClubCraft's 174 is no octave: choose_grid keeps ClubCraft's grid and records the disagreement.
+        assert_eq!(a["grid_source"].as_str(), Some("clubcraft"));
+        assert!(a["grid_disagreement"].is_object());
+        // When the drum grid is the one used: the grid object carries the model and passes the shared check.
+        let mut d = a.clone();
+        d["grid_source"] = json!("pulse");
+        d["analysed_at"] = json!(1.7e9);
+        let g = crate::grid::from_analysis(&d).unwrap();
+        assert_eq!((g["model"].as_str(), g["source"].as_str(), g["confidence"]["bar_doubt"].is_null(), g["confidence"]["tempo_doubt"].is_null()),
+                   (Some(DRUMS_MODEL), Some("pulse"), true, true));
+        assert!(g["confidence"].get("downbeat_alt").is_none_or(Value::is_null));
+        assert!(crate::pulse_grid::check(&g.to_string()).is_ok());
+    }
+
+    /// PULSE001's reference cases for the drum-stem fallback (PULSE001 status, 26 Nov), with DKPRP's decoder:
+    ///   DRUM_FALLBACK_GS=<GiantStepsTempo folder> DRUM_FALLBACK_RAVE=<flac> cargo test --release -- --ignored drum_fallback_reference --nocapture
+    #[test]
+    #[ignore]
+    fn drum_fallback_reference() {
+        let cls = |bpm: f64, r: f64| [(1.0, "right"), (2.0, "double"), (0.5, "half")].iter()
+            .find(|(c, _)| (bpm / r / c).log2().abs() < 0.04).map_or("other", |x| x.1);
+        let quiet = |_: f64, _: &str| {};
+        // (mix bpm, drum grid, separation s, Pulse-on-drums s, track s)
+        let run = |p: &std::path::Path| -> (Option<f64>, Option<(f64, f64)>, f64, f64, f64) {
+            let mix = clubcraft_audio::decode::decode_native(p).unwrap();
+            let secs = mix.left.len() as f64 / mix.sample_rate as f64;
+            let m = crate::pulse::analyse(&mix.left, &mix.right, mix.sample_rate, 0).map(|g| g.bpm);
+            if m.is_some() {
+                return (m, None, 0.0, 0.0, secs);
+            }
+            let a44 = clubcraft_audio::decode_file(p, crate::stems::RATE).unwrap();
+            let t1 = std::time::Instant::now();
+            let d = crate::stems::needle_drums_of(&a44, &quiet, &|| false).unwrap();
+            let sep = t1.elapsed().as_secs_f64();
+            let t2 = std::time::Instant::now();
+            let g = drum_grid(&|| Some(d.clone()));
+            (None, g, sep, t2.elapsed().as_secs_f64(), secs)
+        };
+        if let Ok(f) = std::env::var("DRUM_FALLBACK_RAVE") {
+            let (m, g, sep, pl, secs) = run(std::path::Path::new(&f));
+            println!("rave: mix {m:?}; drums {g:?}; separation {sep:.1} s, Pulse on drums {pl:.2} s, track {secs:.0} s");
+            assert!(m.is_none(), "the mix has a grid with DKPRP's decoder");
+            let (bpm, first) = g.expect("no grid on the drum stem");
+            assert!((bpm - 149.882).abs() < 0.02, "{bpm}");
+            let beat = 60.0 / bpm;
+            let off = (first - 1.593) / beat;
+            assert!((off - off.round()).abs() * beat < 0.02, "beat phase: first downbeat {first}");
+            println!("rave: first downbeat {first:.3} s, {:.0} beats after PULSE001's first beat 1.593 s", off.round());
+        }
+        let Ok(root) = std::env::var("DRUM_FALLBACK_GS") else { return };
+        let root = std::path::PathBuf::from(root);
+        let want: std::collections::HashMap<&str, f64> = [("1183908", 140.0), ("122772", 140.0), ("220883", 140.0), ("2432724", 252.0), ("28952", 138.0),
+            ("3079792", 75.0), ("3097674", 140.0), ("3211234", 140.0), ("3230477", 100.82), ("3530058", 133.0), ("368533", 140.0), ("4044590", 100.0),
+            ("4093135", 140.0), ("4157075", 140.0), ("4231951", 140.0), ("4671443", 148.0), ("825292", 140.0), ("956606", 127.0)].into_iter().collect();
+        let mut files: Vec<_> = std::fs::read_dir(root.join("audio")).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        let (mut nogrid, mut rec, mut wrong, mut diff, mut sep_s, mut pl_s, mut secs_s) = (0, vec![], vec![], vec![], 0.0, 0.0, 0.0);
+        for p in &files {
+            let id = p.file_name().unwrap().to_string_lossy().split('.').next().unwrap().to_string();
+            let r: f64 = std::fs::read_to_string(root.join(format!("repo/annotations_v2/tempo/{id}.LOFI.bpm"))).ok()
+                .and_then(|s| s.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
+            if r <= 0.0 {
+                continue;
+            }
+            let (m, g, sep, pl, secs) = run(p);
+            if m.is_some() {
+                if want.contains_key(id.as_str()) {
+                    diff.push(format!("{id}: mix grid with DKPRP's decoder"));
+                }
+                continue;
+            }
+            nogrid += 1;
+            (sep_s, pl_s, secs_s) = (sep_s + sep, pl_s + pl, secs_s + secs);
+            match g {
+                Some((bpm, _)) => {
+                    if cls(bpm, r) == "other" {
+                        wrong.push(format!("{id} {bpm:.2} (label {r})"));
+                    }
+                    match want.get(id.as_str()) {
+                        Some(w) if (bpm - w).abs() < 0.6 => {}
+                        Some(w) => diff.push(format!("{id}: {bpm:.2}, PULSE001 {w}")),
+                        None => diff.push(format!("{id}: {bpm:.2} recovered here only (label {r})")),
+                    }
+                    rec.push(id);
+                }
+                None => {
+                    if want.contains_key(id.as_str()) {
+                        diff.push(format!("{id}: no grid on the stem here"));
+                    }
+                }
+            }
+        }
+        println!("GiantSteps: no mix grid {nogrid}; drum stem recovers {}; wrong tempo added {wrong:?}; differences from PULSE001 {diff:?}", rec.len());
+        println!("GiantSteps: on the tracks without a mix grid, NEEDLE001 separation {sep_s:.1} s and Pulse on drums {pl_s:.2} s for {secs_s:.0} s of audio");
+        assert!(wrong.is_empty(), "wrong-tempo grids added: {wrong:?}");
+        assert!(diff.len() <= 3, "more than 3 differences from PULSE001: {diff:?}");
     }
 
     #[test]

@@ -385,10 +385,43 @@ fn run_engine(audio: &clubcraft_audio::AudioBuffer, engine: Engine, progress: &(
     Ok((sep.separate(audio, &mut report)?.stems, None, "htdemucs".to_string()))
 }
 
+/// NEEDLE001's drum stem of the whole track, for PULSE001's drum-stem grid fallback (analysis.rs): from the track's
+/// stems file when NEEDLE001 made it for the whole track; with no stems file, the track is separated with NEEDLE001
+/// and the stems kept as any stems; stems from another model (or a range) are never replaced: NEEDLE001 then runs
+/// in memory only. 44.1 kHz, as all stems.
+pub fn needle_drums(track_id: i64, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<(Vec<f32>, Vec<f32>, u32)> {
+    let t = db::track(track_id)?.ok_or_else(|| anyhow!("unknown track"))?;
+    let whole_needle = t["stems_model"] == crate::needle::MODEL && t["stems_range"].is_null() && t["stems"] == "done";
+    if has_stems(track_id) && whole_needle {
+        let [d, ..] = read_stems(track_id)?;
+        return Ok((d.0, d.1, RATE));
+    }
+    // A separation already running for this track (the stems lane) is left alone: NEEDLE001 runs in memory below.
+    if !has_stems(track_id) && t["stems"] != "running" {
+        separate_with(track_id, None, Some(Engine::Needle), progress, cancel)?;
+        let [d, ..] = read_stems(track_id)?;
+        return Ok((d.0, d.1, RATE));
+    }
+    needle_drums_of(&clubcraft_audio::decode_file(Path::new(t["path"].as_str().unwrap_or("")), RATE)?, progress, cancel)
+}
+
+/// NEEDLE001's drum stem of 44.1 kHz audio, in memory (nothing written).
+pub fn needle_drums_of(audio: &clubcraft_audio::AudioBuffer, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync))
+                       -> Result<(Vec<f32>, Vec<f32>, u32)> {
+    let ([d, ..], _, _) = run_engine(audio, Engine::Needle, progress, cancel)?;
+    Ok((d.0, d.1, RATE))
+}
+
 /// Separate a whole track, or only `range_ms` of it: the stems file keeps the whole track's length,
 /// with silence outside the range, so the deck reads it like any other (docs/STEMS_FORMAT.md). A range
 /// is separated with [`RANGE_PAD_S`] of context on each side.
 pub fn separate(track_id: i64, range_ms: Option<(f64, f64)>, progress: &(dyn Fn(f64, &str) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+    separate_with(track_id, range_ms, None, progress, cancel)
+}
+
+/// As `separate`, with the engine given (None: the chosen one).
+fn separate_with(track_id: i64, range_ms: Option<(f64, f64)>, engine: Option<Engine>, progress: &(dyn Fn(f64, &str) + Sync),
+                 cancel: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let t = db::track(track_id)?.ok_or_else(|| anyhow!("unknown track"))?;
     db::tx(|c| Ok(c.execute("UPDATE tracks SET stems='running' WHERE id=?", [track_id])?))?;
     let mut model: Option<String> = None;   // the model that made the stems (htdemucs when RoFormer fell back)
@@ -396,7 +429,7 @@ pub fn separate(track_id: i64, range_ms: Option<(f64, f64)>, progress: &(dyn Fn(
         progress(0.01, "Loading audio");
         // Demucs only works at 44.1 kHz; other rates are converted for it (the card keeps the original file).
         let audio = clubcraft_audio::decode_file(Path::new(t["path"].as_str().unwrap_or("")), RATE)?;
-        let engine = Engine::chosen();
+        let engine = engine.unwrap_or_else(Engine::chosen);
         let mut extra = None;
         let out: StemAudio = match range_ms {
             None => { let (o, e, m) = run_engine(&audio, engine, progress, cancel)?; extra = e; model = Some(m); o }
