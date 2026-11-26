@@ -41,6 +41,8 @@ pub fn defaults() -> Value {
         "osc_audition": false,          // send a track's lanes while the preview plays (off: DKPRP sends nothing to the network)
         // DECK001's IP address on the network, for the OSC/PILOT layout (destination A, port 9000). Blank: a placeholder.
         "osc_deck_address": "",
+        // The export writes each track's cover as 240 × 240 to POCKETDECK/art for DECK001's round jog display.
+        "export_jog_art": false,
     })
 }
 

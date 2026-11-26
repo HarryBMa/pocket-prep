@@ -16,6 +16,8 @@
 //!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
 //!   POCKETDECK/osc.json                    show automation: OSC targets, and which lane file belongs to which track
 //!   POCKETDECK/osc/xxxxxxxx.json           OSC lanes of one track (docs/OSC.md; only tracks that have lanes)
+//!   POCKETDECK/wave/xxxxxxxx.dkw           the waveform measured here: 1/5-beat bars on the grid and an overview (wave.rs)
+//!   POCKETDECK/art/xxxxxxxx.jpg            the cover as 240 × 240 for the jog display (Settings `export_jog_art`, off by default)
 //!   POCKETDECK/samplers/index.json         sampler kits for DECK001's sampler accessory (src/sampler.rs; contract 0.4):
 //!   POCKETDECK/samplers/<id>.json          the index, one file per kit, and its samples (16-bit 44.1 kHz WAV,
 //!   POCKETDECK/samplers/samples/<sha1>.wav <= 15 s). The kits the DJ chose, at most 64. Sampler code in this file stays
@@ -27,8 +29,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::{anlz, pdb};
 use crate::db::{self, Row};
+use super::{anlz, pdb, wave};
 use crate::{analysis, config, library, stems};
 
 pub fn safe(name: Option<&str>, fallback: &str) -> String {
@@ -453,6 +455,8 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let mut written: Vec<Written> = vec![];
     // Tracks skipped because their file is missing: their copy from an earlier export stays (remove_stale).
     let mut kept: Vec<i64> = vec![];
+    let jog_art = config::load_settings().get("export_jog_art").and_then(Value::as_bool).unwrap_or(false);
+    let mut sidecars: Vec<String> = vec![];   // waveform sidecars and jog covers this export wrote or kept
     let mut osc_index = Map::new();
 
     for (n, t) in tracks.iter().enumerate() {
@@ -581,6 +585,32 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
             // What the separation measured (quality.rs): the deck can warn before a poor vocal stem goes on the floor.
             "stem_quality": t["stem_quality"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|q| q["grade"].clone())}).to_string())?;
 
+        // 5b. The waveform sidecar on the track's grid (the DJ's nudge included): kept when the card already has one for
+        //     this file on this grid, otherwise measured from the audio. A track that can't be decoded gets none (the deck
+        //     measures it itself, as without POCKETDECK/).
+        let g = analysis::user_grid(&a, &t);
+        let (fb, spb) = (g["first_beat_ms"].as_f64().unwrap_or(0.0) / 1000.0, g["period_ms"].as_f64().unwrap_or(0.0) / 1000.0);
+        let audio_bytes = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+        let rel = format!("POCKETDECK/wave/{ext_id}.dkw");
+        let fresh = std::fs::read(root.join(&rel)).is_ok_and(|old| wave::still_valid(&old, fb, spb, audio_bytes));
+        if fresh {
+            sidecars.push(rel);
+        } else if let Some(f) = clubcraft_audio::decode::decode_native(&src).ok()
+            .and_then(|au| wave::build(&au.left, &au.right, au.sample_rate, fb, spb, audio_bytes)) {
+            std::fs::create_dir_all(root.join("POCKETDECK/wave"))?;
+            std::fs::write(root.join(&rel), f)?;
+            sidecars.push(rel);
+        }
+        // 5c. The jog display's cover, when asked for (Settings).
+        if jog_art {
+            if let Some(img) = s("artwork").and_then(|p| image::open(p).ok()) {
+                let rel = format!("POCKETDECK/art/{ext_id}.jpg");
+                std::fs::create_dir_all(root.join("POCKETDECK/art"))?;
+                library::save_jpeg(&wave::jog_art(&img), &root.join(&rel), 85)?;
+                sidecars.push(rel);
+            }
+        }
+
         // 6. Show automation: the track's OSC lanes (docs/OSC.md section 1), only when it has some.
         let lanes = crate::osc::lanes(tid)?;
         if !lanes.is_empty() {
@@ -663,6 +693,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     keep.extend(stem_manifest.values().filter_map(|v| v["file"].as_str().map(|f| f.trim_start_matches('/').to_string())));
     keep.extend(pls.iter().filter(|p| p["is_folder"].as_i64() != Some(1)).map(|p| format!("POCKETDECK/sets/{}.json", p["id"].as_i64().unwrap_or(0))));
     keep.extend(sampler_files);                                    // Sampler kits (0.4)
+    keep.extend(sidecars);
     let removed = remove_stale(&root, &keep, &kept, &mut audio_files);
     let warn = warnings(&tracks);
     progress(0.98, "Reading the card back");
@@ -754,7 +785,7 @@ fn remove_stale(root: &Path, keep: &[String], kept: &[i64], audio_files: &mut Ma
             removed += gone.is_ok() as usize;
         }
     };
-    for dir in ["POCKETDECK/analysis", "POCKETDECK/STEMS", "POCKETDECK/osc", "PIONEER/Artwork/00001"] {
+    for dir in ["POCKETDECK/analysis", "POCKETDECK/wave", "POCKETDECK/art", "POCKETDECK/STEMS", "POCKETDECK/osc", "PIONEER/Artwork/00001"] {
         sweep(dir, &id_in_name, kept);
     }
     let playlist_id = |name: &str| name.strip_suffix(".json").and_then(|n| n.parse().ok());
@@ -893,6 +924,33 @@ mod export_tests {
         // The export read its own card back and found nothing wrong.
         assert_eq!(summary["check"]["problems"], json!([]), "{}", summary["check"]);
         assert!(summary["check"]["files"].as_u64().unwrap() >= 7, "{}", summary["check"]);
+
+        // The waveform sidecar: on the analysis grid, for the audio file on the card; the next export keeps it as it is.
+        // Jog covers only when the setting is on; turned off, the next export removes them.
+        let wave_file = card.join(format!("POCKETDECK/wave/{tid:08X}.dkw"));
+        let side = std::fs::read(&wave_file).unwrap();
+        let a = analysis::load_analysis(tid).unwrap();
+        let (fb, spb) = (a["first_beat_ms"].as_f64().unwrap() / 1000.0, a["period_ms"].as_f64().unwrap() / 1000.0);
+        assert!(wave::still_valid(&side, fb, spb, std::fs::metadata(&song).unwrap().len()), "sidecar header");
+        assert_eq!(u32::from_le_bytes(side[12..16].try_into().unwrap()), 44_100);
+        let bars = u32::from_le_bytes(side[44..48].try_into().unwrap()) as f64;
+        assert!((bars - 40.0 / spb * 5.0).abs() < 12.0, "{bars} bars of 1/5 beat over 40 s");
+        let modified = std::fs::metadata(&wave_file).unwrap().modified().unwrap();
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(std::fs::metadata(&wave_file).unwrap().modified().unwrap(), modified, "an unchanged sidecar is kept");
+        assert!(!card.join("POCKETDECK/art").exists(), "no jog covers unless asked for");
+        let cover = tmp.join("cover.png");
+        image::RgbImage::from_pixel(500, 300, image::Rgb([10, 200, 30])).save(&cover).unwrap();
+        db::tx(|c| Ok(c.execute("UPDATE tracks SET artwork=? WHERE id=?", rusqlite::params![cover.to_string_lossy(), tid])?)).unwrap();
+        crate::config::save_settings(json!({"export_jog_art": true}).as_object().unwrap()).unwrap();
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        let jog = card.join(format!("POCKETDECK/art/{tid:08X}.jpg"));
+        assert_eq!(image::open(&jog).unwrap().to_rgb8().dimensions(), (240, 240));
+        crate::config::save_settings(json!({"export_jog_art": false}).as_object().unwrap()).unwrap();
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert!(!jog.exists(), "covers turned off are swept");
+        assert!(wave_file.exists());
+        db::tx(|c| Ok(c.execute("UPDATE tracks SET artwork=NULL WHERE id=?", [tid])?)).unwrap();
 
         // export.pdb: the track, its playlist, and the entry linking them.
         let pdb = std::fs::read(card.join("PIONEER/rekordbox/export.pdb")).unwrap();
@@ -1162,6 +1220,7 @@ mod export_tests {
         export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
         assert_eq!(audio_files(&card).len(), 1, "{:?}", audio_files(&card));
         assert_eq!(names_in("POCKETDECK/analysis"), [format!("{tid:08X}.json")]);
+        assert_eq!(names_in("POCKETDECK/wave"), [format!("{tid:08X}.dkw")], "the removed track's waveform sidecar goes too");
         assert!(!card.join(anlz_rel(tid2 as u32)).exists() && card.join(anlz_rel(tid as u32)).join("ANLZ0000.DAT").exists());
         assert_eq!(names_in("POCKETDECK/STEMS"), [format!("{tid:08X}.flac")]);
         // Stems left out of an export are removed too, since stems.json no longer points at them.
