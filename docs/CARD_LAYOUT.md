@@ -13,8 +13,13 @@ POCKETDECK/export.json                            what wrote the drive, when, wa
                                                   and the hash of the export.pdb it wrote
 POCKETDECK/stems.json                             stem file per track (docs/STEMS_FORMAT.md)
 POCKETDECK/STEMS/xxxxxxxx.flac                    8-channel stems
-POCKETDECK/analysis/xxxxxxxx.json                 sections, phrases, energy, loudness_lufs, gain_db, key, key_shift, mix_in_ms, mix_out_ms,
-                                                  audible_start_ms, audible_end_ms, cue_labels
+POCKETDECK/analysis/xxxxxxxx.json                 phrases, energy, loudness_lufs, gain_db, key, key_shift, mix_in_ms, mix_out_ms,
+                                                  audible_start_ms, audible_end_ms, cue_labels, file_path, file_size; and
+                                                  contract 0.2's additions: format / version 2 / min_reader 1, cues (who
+                                                  placed each cue: user, imported, or auto with its rule, e.g. kick_in),
+                                                  vocals (from the stems; null without; its own per-phrase `sections`)
+POCKETDECK/grid/xxxxxxxx.json                     the beat grid as contract 0.1's sidecar, with its history; the PQTZ
+                                                  is written from the same grid
 POCKETDECK/osc.json                               show automation: OSC targets A-E, and which lane file belongs to
                                                   which track (docs/OSC.md)
 POCKETDECK/osc/xxxxxxxx.json                      OSC lanes of one track (only tracks that have lanes)

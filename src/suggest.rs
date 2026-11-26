@@ -827,6 +827,20 @@ pub fn library_test(tmp: &std::path::Path) {
     let k = library::cues(tid).unwrap().into_iter().find(|q| q["source"] == "auto:kick_in").unwrap();
     assert_eq!((k["slot"].as_i64(), k["start_ms"].as_i64(), k["auto"].as_i64()), (Some(0), Some(16_000), Some(1)));
     assert!(cue_tags(tid).unwrap().iter().any(|q| q["rule"] == "kick_in" && q["kind"] == "memory" && q["source"] == "auto" && q["confidence"] == json!(0.95)));
+    // On a card: a rekordbox memory cue a CDJ reads, tagged `kick_in` in the hints file (0.2 §0b).
+    {
+        let pl = library::create_playlist("Kick", 0, false).unwrap()["id"].as_i64().unwrap();
+        library::add_to_playlist(pl, &[tid]).unwrap();
+        let card = tmp.join("kick_card");
+        let s = usb::export_to(&card.to_string_lossy(), Some(&[pl][..]), false, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(s["check"]["problems"], json!([]), "{}", s["check"]);
+        let (hot, mem) = usb::read_back_cues(&card).unwrap()[db::track(tid).unwrap().unwrap()["title"].as_str().unwrap()].clone();
+        assert_eq!((hot.len(), mem.iter().map(|m| m.1).collect::<Vec<_>>()), (8, vec![16_000]));
+        let hints: Value = serde_json::from_slice(&std::fs::read(card.join(format!("POCKETDECK/analysis/{tid:08X}.json"))).unwrap()).unwrap();
+        let k = hints["cues"].as_array().unwrap().iter().find(|q| q["rule"] == "kick_in").unwrap().clone();
+        assert_eq!((k["kind"].as_str(), k["slot"].as_i64(), k["start_ms"].as_i64(), k["source"].as_str()), (Some("memory"), Some(0), Some(16_000), Some("auto")));
+        db::tx(|c| { c.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", [pl])?; Ok(c.execute("DELETE FROM playlists WHERE id=?", [pl])?) }).unwrap();
+    }
     db::tx(|c| Ok(c.execute("DELETE FROM cues WHERE track_id=?", [tid])?)).unwrap();
     // Switched on (the default), the analysis runs the placement once; a second analysis places nothing new.
     config::save_settings(json!({"cue_rules": default_rules()}).as_object().unwrap()).unwrap();
@@ -962,6 +976,24 @@ pub fn library_test(tmp: &std::path::Path) {
     let anlz = usb::read_back_cues(&card).unwrap();
     let (hot, mem) = &anlz[db::track(tid).unwrap().unwrap()["title"].as_str().unwrap()];
     assert_eq!(hot.len() + mem.len(), now.len());
+    // The hints file: today's fields and contract 0.2's additions, the cues tagged as they are in the library.
+    let hints: Value = serde_json::from_slice(&std::fs::read(card.join(format!("POCKETDECK/analysis/{tid:08X}.json"))).unwrap()).unwrap();
+    check_additions(&hints).unwrap();
+    assert!(hints["bpm"].is_number() && hints["file_path"].is_string() && hints["file_size"].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(hints["cues"].as_array().unwrap().len(), now.len());
+    assert!(hints["cues"].as_array().unwrap().iter().any(|q| q["source"] == "auto" && q["rule"] == "vocal_in" && q["kind"] == "memory"));
+    assert_eq!(hints["cues"].as_array().unwrap().iter().filter(|q| q["source"] == "user").count(), dj.len());
+    assert_eq!(hints["vocals"]["stems_model"], "NEEDLE001");
+    // The grid sidecar, valid for the shared reader, for the file on the card, and matching the PQTZ beats (0.1 §5).
+    let side = std::fs::read_to_string(card.join(format!("POCKETDECK/grid/{tid:08X}.json"))).unwrap();
+    assert_eq!(pulse_grid::check(&side).unwrap(), side);
+    let g: Value = serde_json::from_str(&side).unwrap();
+    assert_eq!((g["file_path"].as_str(), g["file_size"].as_u64()), (hints["file_path"].as_str(), hints["file_size"].as_u64()));
+    let pqtz = usb::read_back_beats(&card).unwrap()[db::track(tid).unwrap().unwrap()["title"].as_str().unwrap()].clone();
+    let t = pulse_grid::beat_times(&side).unwrap();
+    assert_eq!(pqtz.len(), t.len());
+    assert!(pqtz.iter().zip(&t).all(|(b, s)| b.1 as f64 == (1000.0 * s + 0.5).floor()), "PQTZ and sidecar differ");
+    assert!(pqtz.iter().enumerate().all(|(i, b)| b.0 as i64 == (i as i64 - g["downbeat_beat"].as_i64().unwrap()).rem_euclid(4) + 1));
     assert!(now.iter().all(|q| { let (slot, ms) = (q["slot"].as_u64().unwrap() as u32, q["start_ms"].as_u64().unwrap() as u32);
                                  if slot > 0 { hot.iter().any(|h| h.0 == slot && h.1 == ms) } else { mem.iter().any(|m| m.1 == ms) } }), "{hot:?} {mem:?}");
 

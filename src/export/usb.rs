@@ -12,7 +12,10 @@
 //!   POCKETDECK/export.json                 what wrote the stick, when, and any warnings
 //!   POCKETDECK/stems.json                  which stem file belongs to which track
 //!   POCKETDECK/STEMS/xxxxxxxx.flac         8-channel FLAC stems: drums, bass, other, vocals
-//!   POCKETDECK/analysis/xxxxxxxx.json      phrases, energy, key (for autopilot), key_shift
+//!   POCKETDECK/analysis/xxxxxxxx.json      phrases, energy, key (for autopilot), key_shift; contract 0.2's additions
+//!                                          (cue tags incl. automatic cues, `vocals`; suggest::analysis_additions)
+//!   POCKETDECK/grid/xxxxxxxx.json          the beat grid as contract 0.1's sidecar (grid::stick_json), with its history;
+//!                                          the PQTZ is written from the same object, so the two match
 //!   POCKETDECK/midi/<name>.map             MIDI maps from DKPRP's MIDI learn (the firmware's own map format)
 //!   POCKETDECK/osc.json                    show automation: OSC targets, and which lane file belongs to which track
 //!   POCKETDECK/osc/xxxxxxxx.json           OSC lanes of one track (docs/OSC.md; only tracks that have lanes)
@@ -347,6 +350,16 @@ struct Written {
     stems: Option<(PathBuf, PathBuf)>,
 }
 
+/// PQTZ beats from a contract-0.1 grid object: (beat number 1..beats_per_bar, `floor(1000 t + 0.5)` ms, local tempo),
+/// the times from the shared code (`pulse_grid_beat_times`), so the PQTZ matches the sidecar by construction (0.1 §5).
+fn pqtz_beats(grid: &str) -> Option<Vec<(u16, u32, f64)>> {
+    let g: Value = serde_json::from_str(grid).ok()?;
+    let times = crate::pulse_grid::beat_times(grid)?;
+    let (down, bpb) = (g["downbeat_beat"].as_i64()?, g["beats_per_bar"].as_i64().filter(|b| *b >= 2)?);
+    let bpm = g["target_bpm"].as_f64()?;
+    Some(times.iter().enumerate().map(|(i, t)| (((i as i64 - down).rem_euclid(bpb) + 1) as u16, (1000.0 * t + 0.5).floor() as u32, bpm)).collect())
+}
+
 /// Read the card back after writing it: every audio file is there at its source size, every ANLZ file
 /// parses with rekordcrate (an independent parser), every hints file is JSON, every stems file matches, and
 /// export.pdb opens with the number of tracks we wrote. "Find it at home, not in the booth." Returns
@@ -451,6 +464,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut exported = vec![];
     let mut written: Vec<Written> = vec![];
+    let mut grids: Vec<i64> = vec![];   // tracks whose grid sidecar this export wrote
     // Tracks skipped because their file is missing: their copy from an earlier export stays (remove_stale).
     let mut kept: Vec<i64> = vec![];
     let mut osc_index = Map::new();
@@ -487,12 +501,17 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         }
         let audio_path = format!("/{rel_audio}");
 
-        // 2. Analysis files
+        // 2. Analysis files. The beat grid: as contract 0.1's sidecar when the track has a steady grid, and the PQTZ beats
+        //    from that same object (`pulse_grid_beat_times`, floor(1000 t + 0.5) ms, 0.1 §5 R3), so the two match; a
+        //    track without one keeps the PQTZ as before and gets no sidecar.
+        let audio_bytes = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+        let grid_json = crate::grid::stick_json(tid, &audio_path, audio_bytes);
+        let beats = grid_json.as_deref().and_then(pqtz_beats).unwrap_or_else(|| analysis::beats_from_grid(&analysis::user_grid(&a, &t)));
         let cue_rows = library::cues(tid)?;
         let cue = |q: &Row| anlz::Cue { start_ms: q["start_ms"].as_u64().unwrap_or(0) as u32,
                                         end_ms: q["end_ms"].as_u64().map(|v| v as u32), hot: q["slot"].as_u64().unwrap_or(0) as u32 };
         let ta = anlz::TrackAnalysis {
-            path: audio_path.clone(), beats: analysis::beats_from_grid(&analysis::user_grid(&a, &t)),
+            path: audio_path.clone(), beats,
             pwav: analysis::waveform_bytes(&a, "pwav"), pwv2: analysis::waveform_bytes(&a, "pwv2"),
             pwv3: analysis::waveform_bytes(&a, "pwv3"), pwv4: analysis::waveform_bytes(&a, "pwv4"),
             pwv5: analysis::waveform_bytes(&a, "pwv5"),
@@ -555,8 +574,9 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         std::fs::create_dir_all(&extra)?;
         w.hints = extra.join(format!("{ext_id}.json"));
         written.push(w);
-        std::fs::write(extra.join(format!("{ext_id}.json")), json!({
-            "file_path": audio_path, "bpm": a["bpm"], "key": a["key"], "camelot": a["camelot"],
+        let mut hints = json!({
+            // The audio file on the card these hints belong to, and its size (contract 0.2 rule 5).
+            "file_path": audio_path, "file_size": audio_bytes, "bpm": a["bpm"], "key": a["key"], "camelot": a["camelot"],
             // Beats per bar (3 or 4 from the analysis, or the DJ's choice): the PQTZ beat numbers run 1..this.
             "beats_per_bar": analysis::user_grid(&a, &t)["beats_per_bar"],
             "energy": a["energy"], "phrases": a["phrases"],
@@ -579,7 +599,19 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
             // Stems that cover only a section of the track (silence outside): [start_ms, end_ms].
             "stems_range": t["stems_range"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()),
             // What the separation measured (quality.rs): the deck can warn before a poor vocal stem goes on the floor.
-            "stem_quality": t["stem_quality"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|q| q["grade"].clone())}).to_string())?;
+            "stem_quality": t["stem_quality"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|q| q["grade"].clone())});
+        // Contract 0.2's additions (version 2, `min_reader` 1: today's fields stay for old readers): who placed each cue
+        // (the DJ, an import, or a rule with its name, e.g. `kick_in`) and the vocal activity. Checked by suggest.rs.
+        let rest = hints.to_string().len();
+        for (k, v) in crate::suggest::analysis_additions(tid, rest)?.as_object().into_iter().flatten() {
+            hints[k] = v.clone();
+        }
+        std::fs::write(extra.join(format!("{ext_id}.json")), hints.to_string())?;
+        if let Some(g) = &grid_json {
+            std::fs::create_dir_all(root.join("POCKETDECK/grid"))?;
+            std::fs::write(root.join(format!("POCKETDECK/grid/{ext_id}.json")), g)?;
+            grids.push(tid);
+        }
 
         // 6. Show automation: the track's OSC lanes (docs/OSC.md section 1), only when it has some.
         let lanes = crate::osc::lanes(tid)?;
@@ -659,6 +691,7 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let mut keep: Vec<String> = audio_files.values().filter_map(|v| v.as_str().map(str::to_string)).collect();
     keep.extend(exported.iter().map(|t| anlz_rel(*t as u32)));
     keep.extend(exported.iter().map(|t| format!("POCKETDECK/analysis/{t:08X}.json")));
+    keep.extend(grids.iter().map(|t| format!("POCKETDECK/grid/{t:08X}.json")));
     keep.extend(artwork_rows.iter().flat_map(|(_, p)| [p.trim_start_matches('/').to_string(), p.trim_start_matches('/').replace(".jpg", "_m.jpg")]));
     keep.extend(stem_manifest.values().filter_map(|v| v["file"].as_str().map(|f| f.trim_start_matches('/').to_string())));
     keep.extend(pls.iter().filter(|p| p["is_folder"].as_i64() != Some(1)).map(|p| format!("POCKETDECK/sets/{}.json", p["id"].as_i64().unwrap_or(0))));
@@ -754,7 +787,7 @@ fn remove_stale(root: &Path, keep: &[String], kept: &[i64], audio_files: &mut Ma
             removed += gone.is_ok() as usize;
         }
     };
-    for dir in ["POCKETDECK/analysis", "POCKETDECK/STEMS", "POCKETDECK/osc", "PIONEER/Artwork/00001"] {
+    for dir in ["POCKETDECK/analysis", "POCKETDECK/grid", "POCKETDECK/STEMS", "POCKETDECK/osc", "PIONEER/Artwork/00001"] {
         sweep(dir, &id_in_name, kept);
     }
     let playlist_id = |name: &str| name.strip_suffix(".json").and_then(|n| n.parse().ok());
@@ -804,6 +837,31 @@ pub(crate) fn read_back_cues(card: &Path) -> Result<HashMap<String, (Vec<(u32, u
             }
         }
         out.insert(title, (hot, mem));
+    }
+    Ok(out)
+}
+
+/// Every track's PQTZ beats as (beat number, time in ms), read back with rekordcrate (the grid sidecar's test).
+#[cfg(test)]
+pub(crate) fn read_back_beats(card: &Path) -> Result<HashMap<String, Vec<(u16, u32)>>> {
+    use binrw::BinRead;
+    use fallible_iterator::FallibleIterator;
+    use rekordcrate::anlz::{Content, ANLZ};
+    use rekordcrate::pdb::io::Database as Reader;
+    use rekordcrate::pdb::{DatabaseType, Track};
+    let pdb = std::fs::read(card.join("PIONEER/rekordbox/export.pdb"))?;
+    let mut r = Reader::open_non_persistent(std::io::Cursor::new(pdb.as_slice()), DatabaseType::Plain).map_err(|e| anyhow!("{e:?}"))?;
+    let tracks: Vec<(u32, String)> = r.iter_rows::<Track>().map_err(|e| anyhow!("{e:?}"))?
+        .map(|t| Ok((t.id.0, t.offsets.inner.title.clone().into_string().unwrap_or_default()))).collect().map_err(|e| anyhow!("{e:?}"))?;
+    let mut out = HashMap::new();
+    for (id, title) in tracks {
+        let bytes = std::fs::read(card.join(anlz_rel(id)).join("ANLZ0000.DAT"))?;
+        let anlz = ANLZ::read(&mut std::io::Cursor::new(&bytes)).map_err(|e| anyhow!("{e:?}"))?;
+        let beats = anlz.sections.iter().find_map(|s| match &s.content {
+            Content::BeatGrid(g) => Some(g.beats.iter().map(|b| (b.beat_number, b.time)).collect()),
+            _ => None,
+        }).unwrap_or_default();
+        out.insert(title, beats);
     }
     Ok(out)
 }

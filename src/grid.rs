@@ -386,6 +386,22 @@ pub fn library_test(tmp: &std::path::Path) {
     assert!(t.iter().zip(&halved).all(|(s, b)| ((1000.0 * s + 0.5).floor() - b.1 as f64).abs() <= 1.0), "sidecar and PQTZ differ");
     assert_eq!(g["downbeat_beat"].as_i64(), halved.iter().position(|b| b.0 == 1).map(|i| i as i64));
 
+    // Exported: the sidecar carries the halved grid and its history, and the PQTZ is the same beats.
+    {
+        let pl = crate::library::create_playlist("Grid fix", 0, false).unwrap()["id"].as_i64().unwrap();
+        crate::library::add_to_playlist(pl, &[track_id]).unwrap();
+        let card = tmp.join("grid_card");
+        let s = crate::export::usb::export_to(&card.to_string_lossy(), Some(&[pl][..]), false, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(s["check"]["problems"], json!([]), "{}", s["check"]);
+        let side: Value = serde_json::from_str(&std::fs::read_to_string(card.join(format!("POCKETDECK/grid/{track_id:08X}.json"))).unwrap()).unwrap();
+        assert_eq!((side["source"].as_str(), side["history"].as_array().map(Vec::len), side["history"][0]["what"].as_str()), (Some("user"), Some(1), Some("bpm")));
+        assert!((side["target_bpm"].as_f64().unwrap() - bpm / 2.0).abs() < 0.02);
+        let title = db::track(track_id).unwrap().unwrap()["title"].as_str().unwrap().to_string();
+        let pqtz = crate::export::usb::read_back_beats(&card).unwrap()[&title].clone();
+        assert_eq!(pqtz.iter().map(|b| b.1).collect::<Vec<_>>(), ms(&halved));
+        db::tx(|c| { c.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", [pl])?; Ok(c.execute("DELETE FROM playlists WHERE id=?", [pl])?) }).unwrap();
+    }
+
     // A nudge after the fix is applied on top of it.
     db::update_track(track_id, json!({"grid_offset_ms": 5.0}).as_object().unwrap()).unwrap();
     assert!(ms(&beats()).iter().zip(ms(&halved)).all(|(a, b)| a.abs_diff(b + 5) <= 1));
