@@ -7,7 +7,8 @@
 //! the deck would compute for the same track.
 //!
 //! Two numbers Pulse measures predict a fault on tracks it was never trained on, so they are turned into
-//! chances here (`tempo_doubt`, `bar_doubt`); the UI shows the tempo one (the bar one is kept but not shown or used since 23 Nov). Their formulas were
+//! chances here (`tempo_doubt`, `bar_doubt` v1); the UI shows the tempo one. DKPRP's `bar_doubt` is v2 from the shared
+//! code (`grid_v2`, contract 0.1 §6), not `PulseGrid::bar_doubt` below, which stays for comparisons. Their formulas were
 //! fitted for PULSE001 (see `claude/DECK001_pulse_retrain_phase_confidence.md`, section 2b): change the weights,
 //! refit the formulas.
 use std::os::raw::{c_double, c_int};
@@ -57,6 +58,9 @@ struct PulseGridC2 {
 }
 
 extern "C" {
+    fn pulse_grid_analyze(interleaved: *const f32, frames: usize, channels: c_int, rate: c_int,
+                          options: *const PulseOptionsC, tempo_maps: c_int) -> *mut std::os::raw::c_char;
+    fn pulse_grid_free(s: *mut std::os::raw::c_char);
     fn pulse_abi_version() -> c_int;
     fn pulse_analyze2(
         interleaved: *const f32,
@@ -138,7 +142,8 @@ fn logistic(z: f64) -> f64 {
     1.0 / (1.0 + (-z).exp())
 }
 
-/// The C++ side's ABI version (3 for this package: 2 plus the grid sidecar functions). `analyse` needs at least 2.
+/// The C++ side's ABI version (5 for this package: 2, the grid sidecar functions, MAP001, the one-press choices).
+/// `analyse` needs at least 2.
 pub fn abi_version() -> i32 {
     // SAFETY: no arguments, returns a plain int.
     unsafe { pulse_abi_version() }
@@ -150,6 +155,33 @@ pub fn abi_version() -> i32 {
 /// Returns `None` unless Pulse found a grid and the tempo is steady, so the caller can fall back to another grid.
 pub fn analyse(left: &[f32], right: &[f32], rate: u32, threads: i32) -> Option<PulseGrid> {
     analyse_with(left, right, rate, PulseOptions { threads, ..PulseOptions::default() })
+}
+
+/// Pulse on the audio, then the shared code's grid (contract 0.1 sidecar, `pulse_grid_analyze`, constant grids only,
+/// as DKPRP writes them): the source of `bar_doubt` v2 and of the bar-line alternative (`downbeat_alt`,
+/// `downbeat_alt_gap`, `downbeat_alt_for`), which the shared code computes from the downbeat evidence on the
+/// finished grid. The deck's settings, as `analyse`. None: no steady grid.
+pub fn grid_v2(left: &[f32], right: &[f32], rate: u32, threads: i32) -> Option<serde_json::Value> {
+    if left.is_empty() || left.len() != right.len() || rate == 0 || abi_version() < 3 {
+        return None;
+    }
+    let o = PulseOptions { threads, ..PulseOptions::default() };
+    let mut interleaved = Vec::with_capacity(left.len() * 2);
+    for (l, r) in left.iter().zip(right) {
+        interleaved.push(*l);
+        interleaved.push(*r);
+    }
+    let opts = PulseOptionsC { threads: o.threads, double_time_rule: o.double_time_rule as c_int, refine_phase: o.refine_phase as c_int,
+                               reserved: 0, snap_bpm: o.snap_bpm, max_seconds: 0.0 };
+    // SAFETY: `interleaved` holds `frames * 2` samples and outlives the call; the result is NUL-terminated or null
+    // and freed once with the library's own free.
+    let p = unsafe { pulse_grid_analyze(interleaved.as_ptr(), left.len(), 2, rate as c_int, &opts, 0) };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { pulse_grid_free(p) };
+    serde_json::from_str(&s).ok()
 }
 
 /// As `analyse`, with every option given.

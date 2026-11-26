@@ -60,7 +60,7 @@ int pulse_analyze(const float* interleaved, std::size_t frames, int channels, in
 }
 
 // ── ABI 2 ───────────────────────────────────────────────────────────────────
-int pulse_abi_version(void) { return 4; }   // 4 since 17 Nov 2026 (pulse_map_*); 3 = pulse_grid_*; 2 and 1 still work
+int pulse_abi_version(void) { return 5; }   // 5 since 23 Nov 2026 (one-press choices); 4 = pulse_map_*; 3 = pulse_grid_*; 2 and 1 still work
 
 struct PulseOptionsC {
     int threads;            // 0 = cores - 1, at most 3; pass 1 when several analyses run at once
@@ -190,6 +190,33 @@ char* pulse_grid_undo(const char* json) {
     try {
         PulseGrid::File f;
         if (!json || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::undo(f)) return nullptr;
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+
+// The one-press choices (0.1 §6 addition of 23 Nov 2026). Never applied automatically: call them on a user's press.
+// The other tempo octave for the grid: 2 (x2), 0.5 (/2) or 0 (none); -1 = not a valid grid.
+double pulse_grid_other_octave(const char* json) {
+    try {
+        PulseGrid::File f;
+        if (!json || !PulseGrid::parse(json, f, nullptr)) return -1;
+        return PulseGrid::otherOctave(f.grid);
+    } catch (...) { return -1; }
+}
+// Taking the bar-line alternative (history entry, swap, gap negated). NULL: not a valid grid, no usable alternative,
+// its gap is null, or `by` is not a history writer. Free with pulse_grid_free.
+char* pulse_grid_take_downbeat_alt(const char* json, const char* by) {
+    try {
+        PulseGrid::File f;
+        if (!json || !by || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::takeDownbeatAlt(f, by)) return nullptr;
+        return dup(PulseGrid::write(f));
+    } catch (...) { return nullptr; }
+}
+// Any downbeat_beat edit, with the alternative's rules (PulseGrid::setDownbeat). NULL: invalid grid or value, or bad `by`.
+char* pulse_grid_set_downbeat(const char* json, int downbeat_beat, const char* by) {
+    try {
+        PulseGrid::File f;
+        if (!json || !by || !PulseGrid::parse(json, f, nullptr) || !PulseGrid::setDownbeat(f, downbeat_beat, by)) return nullptr;
         return dup(PulseGrid::write(f));
     } catch (...) { return nullptr; }
 }

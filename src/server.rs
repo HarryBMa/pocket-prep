@@ -399,7 +399,7 @@ async fn post_suggestions(P(tid): P<i64>, Json(b): Json<Value>) -> R {
 async fn post_grid_fix(P(tid): P<i64>, Json(b): Json<Value>) -> R {
     blocking(move || {
         track_or_404(tid)?;
-        let fix = crate::grid::Fix::from_name(b["fix"].as_str().unwrap_or("")).ok_or_else(|| anyhow::anyhow!("fix is double, halve or bar"))?;
+        let fix = crate::grid::Fix::from_name(b["fix"].as_str().unwrap_or("")).ok_or_else(|| anyhow::anyhow!("fix is double, halve, bar or other_bar"))?;
         Ok(json!({"undo": crate::grid::apply(tid, fix)?}))
     }).await
 }

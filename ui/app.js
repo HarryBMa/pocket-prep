@@ -1308,6 +1308,7 @@ function renderDetail() {
       h("button", { class: "tb small", "aria-label": "Move the bar start one beat later", title: "Bar line +1 beat (one undo step)", onclick: () => gridFix("bar") }, "+1"),
       h("button", { class: "tb small", "aria-label": "Half tempo: keep every second beat", title: `Half tempo (${(t.grid.bpm / 2).toFixed(1)} BPM): every second beat, the others stay where they are`, onclick: () => gridFix("halve") }, "÷2"),
       h("button", { class: "tb small", "aria-label": "Double tempo: a beat between every two", title: `Double tempo (${(t.grid.bpm * 2).toFixed(1)} BPM): a beat between every two, the others stay where they are`, onclick: () => gridFix("double") }, "×2"),
+      t.grid_fix?.other_bar ? h("button", { class: "tb small", "aria-label": "The other bar line the analysis found", title: `The analysis' second choice for beat 1${t.grid_fix.other_bar.gap < 0 ? " (it has more downbeat evidence than the one chosen)" : ""}. Press again to go back.`, onclick: () => gridFix("other_bar") }, "1?") : null,
       t.grid_fix?.other_bpm ? h("span", { class: "muted", title: `PULSE001 is not sure of the tempo (${Math.round(t.grid_fix.doubt * 100)} % doubt): it may be ${t.grid_fix.other_bpm} BPM. Listen, then ×2 or ÷2 if it is.` }, `${t.grid.bpm.toFixed(1)} or ${t.grid_fix.other_bpm}?`) : null,
       h("button", { class: "tb small grid-ok", "aria-pressed": String(!!t.grid_ok_at), "aria-label": t.grid_ok_at ? "Beat grid confirmed: click to unconfirm" : "Confirm the beat grid by ear",
         title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
@@ -1746,7 +1747,7 @@ async function gridFix(fix) {
   try {
     if (state.gridPending) await saveGrid();
     const r = await api(`/api/tracks/${t.id}/grid`, { body: { fix } });
-    toast(fix === "bar" ? "Bar line one beat later" : fix === "double" ? "Tempo doubled" : "Tempo halved", r.undo);
+    toast(fix === "bar" ? "Bar line one beat later" : fix === "other_bar" ? "The other bar line" : fix === "double" ? "Tempo doubled" : "Tempo halved", r.undo);
     await openTrack(t.id);
     loadTracks();
   } catch (e) { fail(e); }

@@ -33,15 +33,17 @@ pub enum Fix {
     Double,
     Halve,
     BarPlusOne,
+    /// Take the bar-line alternative (0.1 §6 P-b): a second press swaps back.
+    OtherBar,
 }
 
 impl Fix {
     pub fn from_name(s: &str) -> Option<Fix> {
-        match s { "double" => Some(Fix::Double), "halve" => Some(Fix::Halve), "bar" => Some(Fix::BarPlusOne), _ => None }
+        match s { "double" => Some(Fix::Double), "halve" => Some(Fix::Halve), "bar" => Some(Fix::BarPlusOne), "other_bar" => Some(Fix::OtherBar), _ => None }
     }
     /// The history word of 0.1 §7.1.
     fn what(self) -> &'static str {
-        if self == Fix::BarPlusOne { "downbeat" } else { "bpm" }
+        if matches!(self, Fix::BarPlusOne | Fix::OtherBar) { "downbeat" } else { "bpm" }
     }
 }
 
@@ -83,10 +85,22 @@ pub(crate) fn from_analysis(a: &Value) -> Option<Value> {
         "source": if pulse { "pulse" } else { "clubcraft" }, "model": if pulse { json!(crate::pulse::MODEL) } else { Value::Null },
         "made_by": concat!("DKPRP ", env!("CARGO_PKG_VERSION")), "made_at": a["analysed_at"].as_f64().unwrap_or_else(db::now) as i64,
         "target_set_by": "auto",
-        "confidence": {"tempo_doubt": doubt("tempo_doubt"), "bar_doubt": doubt("bar_doubt"), "fit_rms_ms": null, "max_stretch": 0},
+        // bar_doubt is the shared code's v2 (analysis `grid_confidence`), never the v1 value (contract 0.1 §6 P-a).
+        "confidence": {"tempo_doubt": doubt("tempo_doubt"), "bar_doubt": if pulse { a["grid_confidence"]["bar_doubt"].clone() } else { Value::Null },
+                       "fit_rms_ms": null, "max_stretch": 0},
         "phrases": null, "phrases_source": null, "history": []});
     set_simple(&mut g, period, a["first_beat_ms"].as_f64()?, a["downbeat_index"].as_i64().unwrap_or(0), a["beats_per_bar"].as_i64().unwrap_or(4),
                a["duration_ms"].as_f64().unwrap_or(0.0));
+    // The bar-line alternative (0.1 §6 P-b), only while the grid is the analysis' own: `analysis::user_grid` drops it
+    // when a nudge moved the grid (K-C6: a writer that does not renumber it sets the three to null), and it is kept
+    // only when its fingerprint is this grid's `[beat_count, beats_per_bar]`.
+    let c = &a["grid_confidence"];
+    let fp = json!([g["beat_count"], g["beats_per_bar"]]);
+    if pulse && c["downbeat_alt"].is_i64() && c["downbeat_alt_for"] == fp {
+        for k in ["downbeat_alt", "downbeat_alt_gap", "downbeat_alt_for"] {
+            g["confidence"][k] = c[k].clone();
+        }
+    }
     Some(g)
 }
 
@@ -105,11 +119,20 @@ pub fn onto(a: &Value, track_id: i64) -> Option<(Value, f64, i64)> {
 }
 
 /// One fix on a constant grid object: the grid as it was goes onto the history, then the change. Checked by the
-/// shared code before it is returned.
+/// shared code before it is returned. Bar-line edits go through the shared code's rules for the alternative
+/// (`pulse_grid_set_downbeat`, `pulse_grid_take_downbeat_alt`, 0.1 §6 P-b): landing on the alternative while its gap
+/// is known swaps the two and negates the gap; landing there with the gap null clears the alternative; any other
+/// bar-line edit keeps it with the gap null. Tempo edits clear it (the beat numbering changes).
 pub fn fix(grid: &Value, f: Fix, duration_ms: f64) -> Result<Value> {
     let (period, first, down, bpb) = simple(grid).ok_or_else(|| anyhow!("This track has a tempo map: half, double and bar line fixes work on steady grids for now"))?;
-    let pushed = pulse_grid::push_history(&grid.to_string(), "user", f.what()).ok_or_else(|| anyhow!("the grid can't take a history entry"))?;
-    let mut g: Value = serde_json::from_str(&pushed)?;
+    let json = grid.to_string();
+    let edited = match f {
+        Fix::BarPlusOne => pulse_grid::set_downbeat(&json, ((down + 1).rem_euclid(bpb)) as i32, "user"),
+        Fix::OtherBar => pulse_grid::take_downbeat_alt(&json, "user"),
+        _ => pulse_grid::push_history(&json, "user", f.what()),
+    };
+    let edited = edited.ok_or_else(|| if f == Fix::OtherBar { anyhow!("There is no other bar line to offer for this grid") } else { anyhow!("the grid can't take a history entry") })?;
+    let mut g: Value = serde_json::from_str(&edited)?;
     match f {
         // A beat halfway between every two. The first beat may now have one before it that is still at or after 0.
         Fix::Double => {
@@ -128,15 +151,24 @@ pub fn fix(grid: &Value, f: Fix, duration_ms: f64) -> Result<Value> {
             let keep = down.rem_euclid(2);
             set_simple(&mut g, period * 2.0, first + keep as f64 * period, (down - keep) / 2, bpb, duration_ms);
         }
-        Fix::BarPlusOne => set_simple(&mut g, period, first, down + 1, bpb, duration_ms),
+        Fix::BarPlusOne | Fix::OtherBar => {}
     }
     // The DJ made this grid: no model, no model confidence; a re-analysis keeps a tempo the DJ chose (0.1 §6).
     g["source"] = json!("user");
     g["model"] = Value::Null;
     g["made_by"] = json!(concat!("DKPRP ", env!("CARGO_PKG_VERSION")));
     g["made_at"] = json!(db::now() as i64);
+    // The model's doubts no longer describe a grid the DJ edited (0.1 §6: null when `source` is not pulse). The
+    // bar-line alternative stays as the shared code left it after a bar-line edit; a tempo edit clears it.
+    let alt: Vec<(&str, Value)> = ["downbeat_alt", "downbeat_alt_gap", "downbeat_alt_for"].into_iter()
+        .map(|k| (k, if matches!(f, Fix::BarPlusOne | Fix::OtherBar) { g["confidence"][k].clone() } else { Value::Null })).collect();
     g["confidence"] = json!({"tempo_doubt": null, "bar_doubt": null, "fit_rms_ms": null, "max_stretch": 0});
-    if f != Fix::BarPlusOne {
+    for (k, v) in alt {
+        if !v.is_null() {
+            g["confidence"][k] = v;
+        }
+    }
+    if !matches!(f, Fix::BarPlusOne | Fix::OtherBar) {
         g["target_set_by"] = json!("user");
     }
     // Phrases count in beats and bars of the grid they were made on: not carried over (2.1 re-derives them).
@@ -203,10 +235,19 @@ pub fn status(track_id: i64, a: &Value, grid: &Value) -> Value {
     let by_user = file.as_ref().is_some_and(|g| g["source"] == "user");
     let doubt = a["pulse"]["tempo_doubt"].as_f64().filter(|_| a["grid_source"] == "pulse" && !by_user);
     let bpm = grid["bpm"].as_f64().unwrap_or(0.0);
-    // Which way: PULSE001 halved its own tempo (`halved`), so the other reading is double; otherwise the reading
-    // that stays inside 60-200 BPM, double for slow grids and half for fast ones.
-    let other = if a["pulse"]["halved"] == json!(true) || bpm < 100.0 { bpm * 2.0 } else { bpm / 2.0 };
-    json!({"history": history, "doubt": doubt, "other_bpm": doubt.filter(|d| *d >= 0.35 && bpm > 0.0).map(|_| (other * 100.0).round() / 100.0)})
+    // The grid object as it stands (the DJ's file, else the analysis'), for the shared one-press choices.
+    let current = file.clone().or_else(|| from_analysis(grid));
+    // Which way: the shared rule (0.1 §6 C5, `otherOctave`), which stays inside 60-200 BPM.
+    let factor = current.as_ref().and_then(|g| pulse_grid::other_octave(&g.to_string())).unwrap_or(0.0);
+    let other = (factor > 0.0).then(|| (bpm * factor * 100.0).round() / 100.0);
+    // The bar-line alternative, offered only while it is valid for this grid and its gap is known (0.1 §6 P-b, D-C5).
+    let alt = current.as_ref().and_then(|g| {
+        let c = &g["confidence"];
+        let ok = c["downbeat_alt"].as_i64().is_some_and(|d| d != g["downbeat_beat"].as_i64().unwrap_or(-1))
+            && c["downbeat_alt_for"] == json!([g["beat_count"], g["beats_per_bar"]]) && c["downbeat_alt_gap"].is_number();
+        ok.then(|| json!({"downbeat_beat": c["downbeat_alt"], "gap": c["downbeat_alt_gap"]}))
+    });
+    json!({"history": history, "doubt": doubt, "other_bpm": doubt.filter(|d| *d >= 0.35 && bpm > 0.0).and(other), "other_bar": alt})
 }
 
 /// The grid as the stick's sidecar would carry it (`file_path` and `file_size` of the audio file on the stick, R1),
@@ -218,6 +259,13 @@ pub fn stick_json(track_id: i64, file_path: &str, file_size: u64) -> Option<Stri
     if let Some(file) = load(track_id) {
         for k in ["source", "model", "made_by", "made_at", "target_set_by", "confidence", "history"] {
             g[k] = file[k].clone();
+        }
+        // A nudge since the file was written is not renumbered into its bar-line alternative: drop it (0.1 §6, K-C6).
+        let nudged = t.get("grid_offset_ms").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 || t.get("downbeat_shift").and_then(Value::as_i64).unwrap_or(0) != 0;
+        if nudged && g["confidence"].is_object() {
+            for k in ["downbeat_alt", "downbeat_alt_gap", "downbeat_alt_for"] {
+                g["confidence"][k] = Value::Null;
+            }
         }
     }
     g["file_path"] = json!(file_path);
@@ -310,6 +358,53 @@ mod tests {
         assert!(fix(&grid(10.0, 100.0, 0, 60_000.0), Fix::Double, 60_000.0).is_ok());
         assert!(fix(&grid(10.0, 119.5, 0, 60_000.0), Fix::Halve, 60_000.0).is_err());
         assert!(fix(&grid(10.0, 120.0, 0, 60_000.0), Fix::Halve, 60_000.0).is_ok());
+    }
+
+    /// The analysis' grid with the shared code's bar-line numbers (0.1 §6): bar_doubt v2 and the alternative.
+    fn grid_alt(alt: i64, gap: f64) -> Value {
+        let mut a = json!({"period_ms": 500.0, "first_beat_ms": 100.0, "downbeat_index": 0, "beats_per_bar": 4, "duration_ms": 120_000.0,
+                           "grid_source": "pulse", "pulse": {"tempo_doubt": 0.4, "bar_doubt": 0.7}, "analysed_at": 1.7e9});
+        let n = from_analysis(&a).unwrap()["beat_count"].clone();
+        a["grid_confidence"] = json!({"bar_doubt": 0.3, "downbeat_alt": alt, "downbeat_alt_gap": gap, "downbeat_alt_for": [n, 4]});
+        from_analysis(&a).unwrap()
+    }
+
+    #[test]
+    fn bar_doubt_is_v2_and_the_alternative_is_taken_and_swapped_back() {
+        let g = grid_alt(2, 0.4);
+        // v2 from the shared grid, never v1 (0.7); the alternative with its fingerprint.
+        assert_eq!((g["confidence"]["bar_doubt"].as_f64(), g["confidence"]["downbeat_alt"].as_i64()), (Some(0.3), Some(2)));
+        assert_eq!(pulse_grid::check(&g.to_string()).map(|_| ()), Ok(()));
+        // No grid_confidence (ClubCraft, or not the shared grid): null.
+        let plain = grid(100.0, 120.0, 0, 120_000.0);
+        assert!(plain["confidence"]["bar_doubt"].is_null() && plain["confidence"]["downbeat_alt"].is_null());
+        // A stale fingerprint: the alternative is left out.
+        let mut a = json!({"period_ms": 500.0, "first_beat_ms": 100.0, "downbeat_index": 0, "beats_per_bar": 4, "duration_ms": 120_000.0,
+                           "grid_source": "pulse", "pulse": {}, "analysed_at": 1.7e9});
+        a["grid_confidence"] = json!({"bar_doubt": 0.3, "downbeat_alt": 2, "downbeat_alt_gap": 0.4, "downbeat_alt_for": [7, 4]});
+        assert!(from_analysis(&a).unwrap()["confidence"]["downbeat_alt"].is_null());
+
+        // One press: beat 1 moves to the alternative, the old one becomes the alternative, gap negated, one history entry.
+        let t = fix(&g, Fix::OtherBar, 120_000.0).unwrap();
+        assert_eq!((t["downbeat_beat"].as_i64(), t["confidence"]["downbeat_alt"].as_i64(), t["confidence"]["downbeat_alt_gap"].as_f64()), (Some(2), Some(0), Some(-0.4)));
+        assert_eq!((t["history"].as_array().unwrap().len(), t["source"].as_str(), t["confidence"]["bar_doubt"].is_null()), (1, Some("user"), true));
+        assert_eq!(times(&t), times(&g), "the beats stay where they were");
+        // A second press swaps back.
+        let back = fix(&t, Fix::OtherBar, 120_000.0).unwrap();
+        assert_eq!((back["downbeat_beat"].as_i64(), back["confidence"]["downbeat_alt"].as_i64(), back["confidence"]["downbeat_alt_gap"].as_f64()), (Some(0), Some(2), Some(0.4)));
+        // Bar +1 lands elsewhere (1): alternative kept, its gap no longer known, so it is not offered as a press.
+        let b = fix(&g, Fix::BarPlusOne, 120_000.0).unwrap();
+        assert_eq!((b["downbeat_beat"].as_i64(), b["confidence"]["downbeat_alt"].as_i64()), (Some(1), Some(2)));
+        assert!(b["confidence"]["downbeat_alt_gap"].is_null());
+        assert!(fix(&b, Fix::OtherBar, 120_000.0).is_err());
+        // Bar +1 twice onto the alternative with the gap null: the alternative is cleared.
+        let b2 = fix(&b, Fix::BarPlusOne, 120_000.0).unwrap();
+        assert_eq!(b2["downbeat_beat"].as_i64(), Some(2));
+        assert!(b2["confidence"]["downbeat_alt"].is_null());
+        // A tempo edit clears it.
+        assert!(fix(&g, Fix::Halve, 120_000.0).unwrap()["confidence"]["downbeat_alt"].is_null());
+        // No alternative: the press is refused.
+        assert!(fix(&grid(100.0, 120.0, 0, 120_000.0), Fix::OtherBar, 120_000.0).is_err());
     }
 
     #[test]

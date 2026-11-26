@@ -15,6 +15,9 @@ extern "C" {
     fn pulse_grid_push_history(json: *const c_char, by: *const c_char, what: *const c_char) -> *mut c_char;
     fn pulse_grid_undo(json: *const c_char) -> *mut c_char;
     fn pulse_grid_fallback(json: *const c_char) -> *mut c_char;
+    fn pulse_grid_other_octave(json: *const c_char) -> c_double;
+    fn pulse_grid_take_downbeat_alt(json: *const c_char, by: *const c_char) -> *mut c_char;
+    fn pulse_grid_set_downbeat(json: *const c_char, downbeat_beat: c_int, by: *const c_char) -> *mut c_char;
     fn pulse_grid_free(s: *mut c_char);
 }
 
@@ -106,6 +109,29 @@ pub fn fallback(json: &str) -> Option<String> {
     take(unsafe { pulse_grid_fallback(c.as_ptr()) })
 }
 
+/// The other tempo octave (0.1 §6 addition of 23 Nov 2026): Some(2.0) or Some(0.5); None when there is none (outside
+/// 60-200 BPM) or the JSON is not a valid grid. Offer it on a press; apply it as a "bpm" edit.
+pub fn other_octave(json: &str) -> Option<f64> {
+    let c = CString::new(json).ok()?;
+    // SAFETY: c outlives the call.
+    let f = unsafe { pulse_grid_other_octave(c.as_ptr()) };
+    if f > 0.0 { Some(f) } else { None }
+}
+
+/// Taking the bar-line alternative (history entry, swap, gap negated). None: no usable alternative or its gap is null.
+pub fn take_downbeat_alt(json: &str, by: &str) -> Option<String> {
+    let (c, b) = (CString::new(json).ok()?, CString::new(by).ok()?);
+    // SAFETY: both outlive the call.
+    take(unsafe { pulse_grid_take_downbeat_alt(c.as_ptr(), b.as_ptr()) })
+}
+
+/// Any downbeat_beat edit with the alternative's rules (bar +1 and the like). None: invalid grid or value.
+pub fn set_downbeat(json: &str, downbeat_beat: i32, by: &str) -> Option<String> {
+    let (c, b) = (CString::new(json).ok()?, CString::new(by).ok()?);
+    // SAFETY: both outlive the call.
+    take(unsafe { pulse_grid_set_downbeat(c.as_ptr(), downbeat_beat as c_int, b.as_ptr()) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +162,18 @@ mod tests {
         assert_eq!(a.len(), 412);
         assert_eq!(a[1].beat, 0.0);
         assert!(a.iter().all(|x| !x.hard));
+    }
+
+    #[test]
+    fn one_press_choices() {
+        let g = check(EXAMPLE).unwrap();
+        assert_eq!(other_octave(&g), None);                    // 115.934 BPM: x2 is over 200, /2 under 60
+        assert!(take_downbeat_alt(&g, "user").is_none());       // no alternative in the example
+        let with = g.replace("\"max_stretch\":0.0089", "\"max_stretch\":0.0089,\"downbeat_alt\":3,\"downbeat_alt_gap\":0.05,\"downbeat_alt_for\":[412,4]");
+        let t = take_downbeat_alt(&with, "user").expect("swap");
+        assert!(t.contains("\"downbeat_beat\":3") && t.contains("\"downbeat_alt\":1") && t.contains("\"downbeat_alt_gap\":-0.05"));
+        let s = set_downbeat(&with, 2, "dkprp").expect("step");
+        assert!(s.contains("\"downbeat_alt_gap\":null") && take_downbeat_alt(&s, "user").is_none());
     }
 
     #[test]

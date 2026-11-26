@@ -1,4 +1,4 @@
-# Pulse package, PULSE001 (14 Nov 2026; grid sidecar v2 added 16 Nov 2026; phrase labels of contract 0.1 draft 3 + R7 and the MAP001 phrase model, 17 Nov 2026; MAP001 weights of 18 Nov 2026; cancel option in `pulse_beat`, 21 Nov 2026)
+# Pulse package, PULSE001 (14 Nov 2026; grid sidecar v2 added 16 Nov 2026; phrase labels of contract 0.1 draft 3 + R7 and the MAP001 phrase model, 17 Nov 2026; MAP001 weights of 18 Nov 2026; cancel option in `pulse_beat`, 21 Nov 2026; bar_doubt v2 and the bar-line alternative, 23 Nov 2026)
 
 **PULSE001** is the first production Pulse model (training run `p13_w24_l6_p4bal`; the earlier shipped weights,
 `p4_w24_l6`, never had a production name).
@@ -13,23 +13,23 @@ the grid the deck would compute. Of the three Pulse files, `pulse_weights.h` is 
 | `pulse_beat.h` | 150cb8178d1d7268f3d359aae28f2f4a | API (`PulseBeat::analyze`, `Options`, `Result`) | firmware 2.2.134h2 + `Options::cancel`, `Result::cancelled` (for the next firmware patch) |
 | `pulse_beat.cpp` | 2bbc24cacc97571514c449bb52c76ab2 | resampler, FFT, log-mel, network, grid + bar fit, double-time rule, phase stage, threads, cancel checks | firmware 2.2.134h2 + the cancel checks (for the next firmware patch) |
 | `pulse_weights.h` | 4d4b88308fef5d66469deceec5535b82 | PULSE001 (training run `p13_w24_l6_p4bal`, step 20000), BatchNorm folded, 1.2 MB float header | firmware 2.2.134h2 |
-| `pulse_grid.h` | 8110922ddbd5d80b893d3726453ea666 | grid sidecar v2 API (contract 0.1): maths, file, history, `makeGrid` (tempo maps, task 1.1) | firmware (from the next patch) |
-| `pulse_grid.cpp` | 0cf4d5317bd547632911acb15dcce71b | its implementation (C++17, no libraries; small JSON reader / writer for this schema) | firmware (from the next patch) |
-| `pulse_ffi.cpp` | 2becd28ddb497168bfa1ea066a28a1ac | C ABI for Rust: `pulse_abi_version()` = **4**: `pulse_analyze2` (ABI 2), old `pulse_analyze` (ABI 1), the `pulse_grid_*` functions (ABI 3) and `pulse_map_*` (ABI 4) | DKPRP only |
+| `pulse_grid.h` | eb66c9db116eb508e15f8c260d6a8b82 | grid sidecar v2 API (contract 0.1): maths, file, history, `makeGrid` (tempo maps, task 1.1) | firmware (from the next patch) |
+| `pulse_grid.cpp` | 1f82ba3dacd6f387032637e68345f8d5 | its implementation (C++17, no libraries; small JSON reader / writer for this schema) | firmware (from the next patch) |
+| `pulse_ffi.cpp` | 9078f510be573e45981f57eeac3a628c | C ABI for Rust: `pulse_abi_version()` = **5**: `pulse_analyze2` (ABI 2), old `pulse_analyze` (ABI 1), the `pulse_grid_*` functions (ABI 3) and `pulse_map_*` (ABI 4) | DKPRP only |
 | `pulse.rs` | 95c62ed35b67c37da541789a8453392c | reference Rust wrapper (`MODEL` = "PULSE001", `analyse`, `analyse_with`, `PulseGrid::tempo_doubt` / `bar_doubt`) + tests; accepts ABI >= 2 | DKPRP only |
-| `pulse_grid.rs` | a9abdb004c093c74bd72aa90e69a7870 | reference Rust wrapper for the sidecar: `check`, `beat_times`, `warp_anchors`, `push_history`, `undo`, `fallback` + tests | DKPRP only |
+| `pulse_grid.rs` | 76a4367676356275eb13053a875ae98f | reference Rust wrapper for the sidecar: `check`, `beat_times`, `warp_anchors`, `push_history`, `undo`, `fallback` + tests | DKPRP only |
 | `test_pulse_beat.cpp` | 534b7bc89d53ce491bcd1f838cf7a51a | C++ vs PyTorch (fixtures), grid, double-time rule, phase stage | tools |
 | `test_pulse_cancel.cpp` | cceddca5cbcc2d30b1058bb131473699 | `Options::cancel`: same bits without a flag, stop before and during the run, stop times | tools |
 | `pulse_cli.cpp` | 7904b400cb4c15a8a5e3eecebf488b9c | `pulse_cli in.f32 rate [threads] [maxSeconds] [doubleTimeRule] [refinePhase]` (interleaved stereo f32) | tools |
 | `fixtures/fixture_mel.f32` | fb249d069c857a46107ec6d3d6ea94c9 | test signal's log-mel (PyTorch) | firmware |
 | `fixtures/fixture_logits.f32` | 655b26f833b70acb76bc18dadc4cc905 | PULSE001's logits for it (PyTorch) | firmware 2.2.134h2 |
-| `test_pulse_grid.cpp` | 135da53984d6adbe83d0924b59e66d05 | sidecar maths, file rules, PQTZ match, history, 64 KB, fallback, tempo-map fit on synthetic beats, C ABI, phrase labels (draft 3 + R7) | tools |
-| `grid_eval.cpp` | 8fa300f6739f8adca611b35173d855a8 | `grid_eval list.txt [nomaps\|open]`: the v2 grid per track from saved logits (used by `tools/needle/pulse_grid_eval.py`) | tools |
+| `test_pulse_grid.cpp` | 82af03401c5338d2ac3c38f39bc9304e | sidecar maths, file rules, PQTZ match, history, 64 KB, fallback, tempo-map fit on synthetic beats, C ABI, phrase labels (draft 3 + R7) | tools |
+| `grid_eval.cpp` | 375e6be9feb7a6f8b66dbc83531cd299 | `grid_eval list.txt [nomaps\|open]`: the v2 grid per track from saved logits (used by `tools/needle/pulse_grid_eval.py`) | tools |
 | `pulse_map.h` | 28309dc5642ebf53046ed9e4fab81c4b | MAP001 phrase model API (`PulseMap::load`, `phrases`, `phrasesFromAudio`, `shownLabel`) | firmware (from the next patch) |
 | `pulse_map.cpp` | b5578f2015750109b1bfef9a135c38f7 | its implementation: per-bar features, conv net, phrase list (C++17, no libraries) | firmware (from the next patch) |
 | `map001.pmw` | 3e9cfe1be822d2c45d094d3c622e22a2 | MAP001's weights (188 KB, 46,856 parameters, 8 labels); loaded from the file at run time | firmware + DKPRP (ship the file) |
 | `pulse_map.rs` | 4b1956a8341f84256fec0dc0e0f6350f | reference Rust wrapper: `analyze`, `shown_label` + tests | DKPRP only |
-| `test_pulse_map.cpp` | 25ce60974473fbc8ed558309ab3bcc47 | weights reader, phrase list rules, shown-label rule, audio path, C ABI | tools |
+| `test_pulse_map.cpp` | 50115da76c4c0b449e0ca30247cac593 | weights reader, phrase list rules, shown-label rule, audio path, C ABI | tools |
 | `map_cli.cpp` | 3c45f81cdccf637b21886cfc49e17b99 | `map_cli [audio] weights file frames [channels rate] bpm firstBeat downbeatBeat beatCount`: from a stored log-mel, or from audio (used by `tools/needle/map001_cvalidate.py` and `map001_audio_validate.py`) | tools |
 
 Never edit `pulse_beat.*` or `pulse_weights.h` in DKPRP: replace them from the next package, so DKPRP and the
@@ -213,11 +213,32 @@ files as they are (a firmware patch, reviewed like any other); DKPRP takes the s
   105 BPM 83 of 132 right (p4 61); from 105 BPM 140 of 151 (p4 144; the 4 lost have no steady grid, none wrong).
 - Grid placement: within 3 / 5 / 10 ms of the hand labels 52 / 69 / 83 % (phase stage on: 65 / 74 / 80 %).
 
+## One-press choices and the bar-line alternative (0.1 §6 addition, agreed 23 Nov 2026; ABI 5)
+Explicit user choices, never automatic; both go through the grid history and are undone like any edit.
+- `makeGrid` writes three keys inside `confidence`: `downbeat_alt` (the second-best `downbeat_beat`: the bar phase with
+  the most downbeat evidence after beat 1), `downbeat_alt_gap` (beat 1's downbeat evidence minus the alternative's,
+  -1..1; near 0 = close call, negative = the alternative is stronger) and `downbeat_alt_for` (`[beat_count,
+  beats_per_bar]` it was made for). Written only when set, so older files round-trip unchanged; `parse` reads a value
+  out of range, equal to `downbeat_beat`, a gap outside -1..1 or a fingerprint for another grid as null.
+- `PulseGrid::otherOctave(grid)`: 2, 0.5 or 0 (none), inside 60-200 BPM. Apply as a "bpm" edit; that voids the
+  alternative through the fingerprint.
+- `PulseGrid::takeDownbeatAlt(file)`: history entry, swap, gap negated; refused when the gap is null.
+  `PulseGrid::setDownbeat(file, d)`: any `downbeat_beat` edit with the contract's rules (landing on the alternative with
+  the gap known = taking it; with the gap null = the three keys nulled; otherwise the gap is nulled).
+- C ABI 5: `double pulse_grid_other_octave(json)` (-1 = not a grid), `char* pulse_grid_take_downbeat_alt(json, by)`,
+  `char* pulse_grid_set_downbeat(json, downbeat_beat, by)` (free with `pulse_grid_free`); Rust: `other_octave`,
+  `take_downbeat_alt`, `set_downbeat` in `pulse_grid.rs`. Nudges stay the caller's: a nudge that renumbers the beats
+  moves `downbeat_alt` with `downbeat_beat` and rewrites `downbeat_alt_for`, or nulls the three (contract K-C6).
+- On 3,030 tracks of five sets the grids are unchanged outside `confidence`; 2,505 carry an alternative.
+
 ## Two confidence numbers that predict faults (fitted for PULSE001; refit if the weights change)
 | Number | Fault | Chance | Evidence |
 |---|---|---|---|
 | `grid_activation` | tempo wrong (mostly double / half time) | 1 / (1 + exp(-(7.578 - 11.368 x act))) | fitted on 416 mixed tracks, tested on 241 unseen tracks: AUC 0.90; predicted under 10 % -> 0.7 % wrong (146 tracks) |
-| `bar_vote_margin` | bar line (beat 1) wrong | 1 / (1 + exp(-(0.757 - 3.781 x margin))) | 193 Raveform test tracks, 5-fold cross-fitted: AUC 0.78 (raw 0.84) |
+| `bar_doubt` (v2, written by `makeGrid` since 23 Nov 2026) | bar line (beat 1) wrong | 1 / (1 + exp(-(3.3789 + 0.1061 x margin - 5.1486 x gap - 5.6548 x peak))), from `PulseGrid::barEvidence` on the finished grid | fitted on 2,174 tempo-right tracks of five sets (Raveform test, HJDB, Harmonix, Ballroom, GTZAN), each set weighted equally; each set scored by a fit without it: AUC Raveform 0.82, HJDB 0.99, Harmonix 0.87, Ballroom 0.90, GTZAN 0.75 |
+| `bar_vote_margin` alone (v1, written before 23 Nov 2026; `barDoubtV1`) | bar line wrong | 1 / (1 + exp(-(0.757 - 3.781 x margin))) | 193 Raveform test tracks: AUC 0.78-0.83; outside Raveform it carries almost no information (AUC 0.50 HJDB, 0.69 Harmonix, 0.58 Ballroom, 0.50 GTZAN) |
+
+**What `bar_doubt` v2 means:** a number from 0 to 1; higher = the bar line is more likely wrong. As a ranking it is good on every set tested. As a probability it is right on average over mixed music (stated 0.05 / 0.17 / 0.36 / 0.26 against real 0.03 / 0.16 / 0.36 / 0.36 on HJDB / Harmonix / Ballroom / GTZAN) but **overstates on club music: on the Raveform test set it says 0.20 on average where 0.13 of bar lines are wrong.** Use it as a rank or with a threshold, not as a percentage to show. A sidecar written before 23 Nov carries the v1 value; nothing in the file tells the two apart (see contract 0.1).
 
 `on_grid` (share of beat peaks on the grid, the firmware's own confidence) does NOT predict either (AUC 0.43-0.53):
 do not use it as a quality light. Nothing Pulse measures predicts a grid a few ms off.

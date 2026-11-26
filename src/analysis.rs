@@ -391,6 +391,13 @@ pub fn user_grid(a: &Value, track: &db::Row) -> Value {
         out["downbeat_index"] = json!(a["downbeat_index"].as_i64().unwrap_or(0).rem_euclid(bpb));
         return out;
     }
+    // A nudge moves the grid off the analysis': the bar-line alternative is not renumbered here, so it is dropped
+    // (contract 0.1 §6 P-b, K-C6). bar_doubt stays: the bar line it describes is the analysis' one.
+    if out["grid_confidence"].is_object() {
+        for k in ["downbeat_alt", "downbeat_alt_gap", "downbeat_alt_for"] {
+            out["grid_confidence"][k] = Value::Null;
+        }
+    }
     let moved = a["first_beat_ms"].as_f64().unwrap_or(0.0) + off;
     let k = (moved / period).floor();                  // whole beats the first beat moved past 0
     out["first_beat_ms"] = json!(moved - k * period);
@@ -460,12 +467,14 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     // threads 0 = cores - 1 (at most 3): the cpu job lane runs one analysis at a time.
     let t_pulse = std::time::Instant::now();
     let pulse = crate::pulse::analyse(&audio.left, &audio.right, sr, 0);
+    // The shared code's grid for the same audio: bar_doubt v2 and the bar-line alternative (contract 0.1 §6).
+    let shared = pulse.as_ref().and_then(|_| crate::pulse::grid_v2(&audio.left, &audio.right, sr, 0));
     let pulse_ms = t_pulse.elapsed().as_secs_f64() * 1000.0;
     let (g, grid_source, grid_disagreement) = choose_grid(pulse.as_ref(), r.grid.as_ref(), bpm_range);
     let round3 = |x: f64| (x * 1000.0).round() / 1000.0;
     let pulse_diag = pulse.map(|p| json!({"model": crate::pulse::MODEL, "bpm": p.bpm, "raw_bpm": p.raw_bpm, "on_grid": p.on_grid, "bar_share": p.bar_share,
         "beat_peaks": p.beat_peaks, "halved": p.halved, "grid_activation": p.grid_activation, "bar_vote_margin": p.bar_vote_margin,
-        "tempo_doubt": round3(p.tempo_doubt()), "bar_doubt": round3(p.bar_doubt()), "ms": pulse_ms.round()}));
+        "tempo_doubt": round3(p.tempo_doubt()), "bar_doubt": Value::Null, "ms": pulse_ms.round()}));
     let beat = 60.0 / g.bpm;
     let n = (g.downbeat / beat).floor();
     let first = g.downbeat - n * beat;
@@ -478,7 +487,22 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
     let m = crate::meter::detect(&lo, &mid, &hi, first, beat);
     let (bpb, downbeat_index) = if m.beats_per_bar == 4 { (4, (n as i64).rem_euclid(4)) } else { (m.beats_per_bar as i64, m.downbeat_index as i64) };
     let first_downbeat = if bpb == 4 { ms(g.downbeat) } else { ms(first + downbeat_index as f64 * beat) };
+    // bar_doubt (v2) and the alternative come from the shared grid only when it is the grid used here (same tempo, first
+    // beat, bar line and 4/4); otherwise null (contract 0.1 §6 P-a: never the v1 value).
+    let grid_confidence = shared.as_ref().filter(|s| {
+        let seg = &s["segments"][0];
+        grid_source == "pulse" && bpb == 4 && s["kind"] == "constant" && s["downbeat_beat"].as_i64() == Some(downbeat_index)
+            && seg["bpm0"].as_f64().is_some_and(|b| (b - g.bpm).abs() < 0.01)
+            && seg["t"].as_f64().is_some_and(|t| (t - first).abs() < 0.001)
+    }).map(|s| json!({"bar_doubt": s["confidence"]["bar_doubt"], "downbeat_alt": s["confidence"]["downbeat_alt"],
+                      "downbeat_alt_gap": s["confidence"]["downbeat_alt_gap"], "downbeat_alt_for": s["confidence"]["downbeat_alt_for"]}));
+    let mut pulse_diag = pulse_diag;
+    if let (Some(p), Some(c)) = (pulse_diag.as_mut(), grid_confidence.as_ref()) {
+        p["bar_doubt"] = c["bar_doubt"].as_f64().map(round3).map(Value::from).unwrap_or(Value::Null);
+    }
     json!({
+        // The shared grid's bar-line numbers (contract 0.1 §6, v2): null when that grid is not the one used here.
+        "grid_confidence": grid_confidence,
         "version": VERSION,
         // Where the grid came from ("pulse" | "clubcraft"), the tempos when the two disagreed (ClubCraft's grid was
         // then used), and Pulse's own numbers (null when it found no steady grid).
@@ -790,6 +814,7 @@ mod tests {
             assert_eq!(a["grid_source"].as_str(), Some(want), "{bpm}@{sr}: pulse {} grid_disagreement {}", a["pulse"], a["grid_disagreement"]);
             assert!(a["grid_disagreement"].is_null(), "{bpm}@{sr}: unexpected disagreement {}", a["grid_disagreement"]);
             if want == "clubcraft" {
+                assert!(a["grid_confidence"].is_null(), "{bpm}@{sr}: ClubCraft's grid has no shared confidence");
                 assert!(a["pulse"].is_null(), "{bpm}@{sr}: PULSE001 found a grid after all: {}", a["pulse"]);
                 assert!((a["bpm"].as_f64().unwrap() - bpm).abs() < 0.05, "{bpm}@{sr}: kept ClubCraft's tempo, got {}", a["bpm"]);
             } else {
@@ -798,6 +823,13 @@ mod tests {
                 for k in ["tempo_doubt", "bar_doubt"] {
                     let v = a["pulse"][k].as_f64().unwrap_or(-1.0);
                     assert!((0.0..=1.0).contains(&v), "{bpm}@{sr}: pulse.{k} = {}", a["pulse"][k]);
+                }
+                // bar_doubt is v2 from the shared grid (0.1 §6), the same grid as DKPRP's here, with its alternative fields.
+                let c = &a["grid_confidence"];
+                assert!(c["bar_doubt"].is_number(), "{bpm}@{sr}: no shared grid confidence: {c}");
+                assert_eq!(a["pulse"]["bar_doubt"].as_f64(), c["bar_doubt"].as_f64().map(|v| (v * 1000.0).round() / 1000.0));
+                for k in ["downbeat_alt", "downbeat_alt_gap", "downbeat_alt_for"] {
+                    assert!(c.get(k).is_some(), "{bpm}@{sr}: {k} missing from {c}");
                 }
             }
         }
@@ -811,6 +843,12 @@ mod tests {
         };
         let mut a4 = a.clone(); a4["beats_per_bar"] = json!(4);
         assert_eq!(user_grid(&a, &row(0.0, 0)), a4);
+        // A nudge drops the bar-line alternative (not renumbered here, K-C6) and keeps bar_doubt.
+        let mut ac = a.clone();
+        ac["grid_confidence"] = json!({"bar_doubt": 0.2, "downbeat_alt": 2, "downbeat_alt_gap": 0.3, "downbeat_alt_for": [8, 4]});
+        assert_eq!(user_grid(&ac, &row(0.0, 0))["grid_confidence"], ac["grid_confidence"]);
+        let n = user_grid(&ac, &row(12.0, 0));
+        assert_eq!(n["grid_confidence"], json!({"bar_doubt": 0.2, "downbeat_alt": null, "downbeat_alt_gap": null, "downbeat_alt_for": null}));
         // +12 ms: same beats, 12 ms later; downbeats unchanged.
         let b = beats_from_grid(&user_grid(&a, &row(12.0, 0)));
         let base = beats_from_grid(&a);

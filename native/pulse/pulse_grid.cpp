@@ -24,6 +24,11 @@ bool notFinite(double v) {
     std::memcpy(&b, &v, sizeof b);
     return ((b >> 52) & 0x7FF) == 0x7FF;
 }
+void clearDownbeatAlt(Grid& g) {
+    g.confidence.downbeatAlt = -1;
+    g.confidence.downbeatAltGap = kNaN;
+    g.confidence.altForBeatCount = g.confidence.altForBeatsPerBar = -1;
+}
 constexpr int kFps = 50;
 constexpr double kPi = 3.14159265358979323846;
 
@@ -297,6 +302,11 @@ std::string writeWith(const File& f, std::size_t nHistory) {
     o += ",\"bar_doubt\":"; wnum(o, g.confidence.barDoubt);
     o += ",\"fit_rms_ms\":"; wnum(o, g.confidence.fitRmsMs);
     o += ",\"max_stretch\":"; wnum(o, g.confidence.maxStretch);
+    if (hasDownbeatAlt(g)) {
+        o += ",\"downbeat_alt\":"; wint(o, g.confidence.downbeatAlt);
+        o += ",\"downbeat_alt_gap\":"; wnum(o, g.confidence.downbeatAltGap);
+        o += ",\"downbeat_alt_for\":["; wint(o, g.confidence.altForBeatCount); o += ','; wint(o, g.confidence.altForBeatsPerBar); o += ']';
+    }
     o += '}';
     key(o, "phrases");
     if (!f.hasPhrases) o += "null";
@@ -514,6 +524,16 @@ bool parse(const std::string& json, File& f, std::string* why, bool onStick) {
         if (!numOrNull(v->get("tempo_doubt"), g.confidence.tempoDoubt) || !numOrNull(v->get("bar_doubt"), g.confidence.barDoubt) ||
             !numOrNull(v->get("fit_rms_ms"), g.confidence.fitRmsMs) || !numOrNull(v->get("max_stretch"), g.confidence.maxStretch))
             return bad("confidence");
+        const J *a = v->get("downbeat_alt"), *gp = v->get("downbeat_alt_gap"), *fr = v->get("downbeat_alt_for");
+        double gap;
+        if (isInt(a, 0, 11) && numOrNull(gp, gap) && (notFinite(gap) || (gap >= -1 && gap <= 1)) && fr && fr->t == J::Arr &&
+            fr->a.size() == 2 && isInt(&fr->a[0], 2, 1e7) && isInt(&fr->a[1], 2, 12)) {
+            g.confidence.downbeatAlt = int(a->n);
+            g.confidence.downbeatAltGap = gap;
+            g.confidence.altForBeatCount = int(fr->a[0].n);
+            g.confidence.altForBeatsPerBar = int(fr->a[1].n);
+            if (!hasDownbeatAlt(g)) clearDownbeatAlt(g);                 // out of range, equal, or another grid's
+        }
     }
     if (!valid(g, &w, onStick)) return bad(w);
 
@@ -673,12 +693,75 @@ bool fallbackGrid(const Grid& in, Grid& out) {
     g.beatCount = int(std::floor((end - t0) / period + 1e-9)) + 1;
     g.segments = {{0, t0, bpm, bpm}};
     g.confidence.maxStretch = 0;
+    clearDownbeatAlt(g);                       // a new constant grid: the map's alternative does not carry over
     out = std::move(g);
     return out.beatCount >= 2;
 }
 
 double tempoDoubt(double act) { return 1.0 / (1.0 + std::exp(-(7.578 - 11.368 * act))); }
-double barDoubt(double margin) { return 1.0 / (1.0 + std::exp(-(0.757 - 3.781 * margin))); }
+double barDoubtV1(double margin) { return 1.0 / (1.0 + std::exp(-(0.757 - 3.781 * margin))); }
+
+double otherOctave(const Grid& g) {
+    const double b = g.targetBpm;
+    if (!(b > 0)) return 0;
+    if (b * 2 <= 200 && b < 110) return 2;
+    if (b / 2 >= 60) return 0.5;
+    return 0;
+}
+bool hasDownbeatAlt(const Grid& g) {
+    const Confidence& c = g.confidence;
+    return c.downbeatAlt >= 0 && c.downbeatAlt < g.beatsPerBar && c.downbeatAlt != g.downbeatBeat &&
+           c.altForBeatCount == g.beatCount && c.altForBeatsPerBar == g.beatsPerBar;
+}
+bool takeDownbeatAlt(File& f, const std::string& by, std::int64_t at) {
+    Grid& g = f.grid;
+    if (!hasDownbeatAlt(g) || notFinite(g.confidence.downbeatAltGap) || !pushHistory(f, by, "downbeat", at)) return false;
+    std::swap(g.downbeatBeat, g.confidence.downbeatAlt);
+    g.confidence.downbeatAltGap = -g.confidence.downbeatAltGap;
+    return true;
+}
+bool setDownbeat(File& f, int d, const std::string& by, std::int64_t at) {
+    Grid& g = f.grid;
+    if (d < 0 || d >= g.beatsPerBar) return false;
+    if (hasDownbeatAlt(g) && d == g.confidence.downbeatAlt && !notFinite(g.confidence.downbeatAltGap)) return takeDownbeatAlt(f, by, at);
+    if (!pushHistory(f, by, "downbeat", at)) return false;
+    if (hasDownbeatAlt(g) && d == g.confidence.downbeatAlt) clearDownbeatAlt(g);    // a passed-through phase: no alternative
+    else if (hasDownbeatAlt(g)) g.confidence.downbeatAltGap = kNaN;               // the gap described the old beat 1
+    g.downbeatBeat = d;
+    return true;
+}
+// fitted 23 Nov 2026 (tools/needle/bar_doubt_fit.py): see the MANIFEST for the data and what the number means
+constexpr double kBarDoubtBias = 3.3789, kBarDoubtMargin = 0.1061, kBarDoubtGap = -5.1486, kBarDoubtPeak = -5.6548;
+double barDoubt(const BarEvidence& e) {
+    return 1.0 / (1.0 + std::exp(-(kBarDoubtBias + kBarDoubtMargin * e.margin + kBarDoubtGap * e.gap + kBarDoubtPeak * e.peak)));
+}
+BarEvidence barEvidence(const Grid& g, const std::vector<float>& downLogit, double margin) {
+    BarEvidence e;
+    e.margin = margin;
+    const int bpb = g.beatsPerBar;
+    if (bpb < 2 || downLogit.empty()) return e;
+    double sum[12] = {}, cnt[12] = {};
+    const std::vector<double> t = beatTimes(g);
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        if (!(t[i] >= 0)) continue;
+        const long f = std::lround(t[i] * 50.0);
+        if (f >= long(downLogit.size())) break;
+        const int p = ((int(i) - g.downbeatBeat) % bpb + bpb) % bpb;
+        sum[p] += 1.0 / (1.0 + std::exp(-double(downLogit[std::size_t(f)])));
+        cnt[p] += 1;
+    }
+    if (cnt[0] == 0) return e;
+    double other = -1, peak = 0;
+    for (int p = 0; p < bpb; ++p) {
+        if (cnt[p] == 0) continue;
+        const double m = sum[p] / cnt[p];
+        peak = std::max(peak, m);
+        if (p && m > other) { other = m; e.altPhase = p; }
+    }
+    e.gap = other < 0 ? 0.0 : sum[0] / cnt[0] - other;
+    e.peak = peak;
+    return e;
+}
 
 // ── task 1.1: the fit ────────────────────────────────────────────────────────────────────────────────────────
 namespace {
@@ -1023,6 +1106,21 @@ bool makeGrid(const PulseBeat::Result& r, double duration, Grid& out, const MapO
         R.straightRmsMs = sw > 0 ? 1000.0 * std::sqrt(s / sw) : 0;
         R.straightShare = pk.t.empty() ? 0 : double(on) / double(pk.t.size());
     }
+    // bar_doubt from the finished grid (constant or map), the same way for every path
+    const auto finish = [&](Grid& gr) {
+        const BarEvidence e = barEvidence(gr, r.downLogit, R.barMargin);
+        R.barGap = e.gap;
+        R.barPeak = e.peak;
+        gr.confidence.barDoubt = barDoubt(e);
+        clearDownbeatAlt(gr);
+        if (e.altPhase > 0) {
+            gr.confidence.downbeatAlt = (gr.downbeatBeat + e.altPhase) % gr.beatsPerBar;
+            gr.confidence.downbeatAltGap = e.gap;
+            gr.confidence.altForBeatCount = gr.beatCount;
+            gr.confidence.altForBeatsPerBar = gr.beatsPerBar;
+        }
+        return gr.beatCount >= 2;
+    };
     const auto constantGrid = [&]() {
         const double P = 60.0 / r.bpm, anchor = r.firstBeatSeconds;
         const double t0 = anchor - std::floor(anchor / P) * P;
@@ -1032,8 +1130,9 @@ bool makeGrid(const PulseBeat::Result& r, double duration, Grid& out, const MapO
         out.downbeatBeat = int(std::lround((anchor - t0) / P)) % 4;
         out.beatCount = int(std::floor((end - t0) / P - 1e-9)) + 1;
         out.segments = {{0, t0, r.bpm, r.bpm}};
-        out.confidence = {tempoDoubt(r.gridActivation), barDoubt(r.barVoteMargin), R.straightRmsMs, 0.0};
-        return out.beatCount >= 2;
+        out.confidence = {tempoDoubt(r.gridActivation), 0.0, R.straightRmsMs, 0.0};
+        R.barMargin = r.barVoteMargin;
+        return finish(out);
     };
     if (straightOk && (R.straightRmsMs <= o.straightRmsMs || !o.tempoMaps)) return constantGrid();
     if (!o.tempoMaps) return false;
@@ -1161,7 +1260,7 @@ bool makeGrid(const PulseBeat::Result& r, double duration, Grid& out, const MapO
         for (int i = 0; i < 4; ++i) if (i != barPos) runnerUp = std::max(runnerUp, votes[i]);
         g.beatsPerBar = 4;
         g.downbeatBeat = barPos;
-        g.confidence.barDoubt = barDoubt(total ? double(votes[barPos] - runnerUp) / total : 0.0);
+        R.barMargin = total ? double(votes[barPos] - runnerUp) / total : 0.0;
     }
 
     // 7. target BPM: the time-weighted median beat interval, snapped to a whole BPM when close
@@ -1225,7 +1324,7 @@ bool makeGrid(const PulseBeat::Result& r, double duration, Grid& out, const MapO
     std::string why;
     if (!valid(g, &why)) return fallback("tempo map: invalid");
     out = std::move(g);
-    return true;
+    return finish(out);
 }
 
 const char* phraseLabel(const std::string& label) {
