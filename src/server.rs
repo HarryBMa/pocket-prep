@@ -212,7 +212,10 @@ async fn get_track(P(tid): P<i64>) -> R {
         // What the stems said about the singing (vocals.rs): first vocal and the sung phrases, or null.
         t.insert("vocals".into(), vocals::load(tid).unwrap_or(Value::Null));
         // The grid as the deck will get it: the analysis grid plus the user's nudge.
+        let analysed = a.clone();
         let a = a.map(|a| analysis::user_grid(&a, &t));
+        // Half / double / bar line fixes: undo steps in the grid's history, and the other tempo when PULSE001 doubts it.
+        t.insert("grid_fix".into(), a.as_ref().zip(analysed.as_ref()).map(|(g, a)| crate::grid::status(tid, a, g)).unwrap_or(Value::Null));
         t.insert("grid".into(), a.as_ref().map(|a| json!({
             "bpm": a["bpm"], "first_beat_ms": a["first_beat_ms"], "period_ms": a["period_ms"],
             "downbeat_index": a["downbeat_index"], "beats_per_bar": a["beats_per_bar"], "duration_ms": a["duration_ms"]})).unwrap_or(Value::Null));
@@ -357,6 +360,47 @@ async fn put_cues(P(tid): P<i64>, Json(cues): Json<Vec<Value>>) -> R {
         track_or_404(tid)?;
         let hid = library::set_cues(tid, &cues)?;
         Ok(json!({"cues": library::cues(tid)?, "undo": hid}))
+    }).await
+}
+
+/// Suggested cues for a track (suggest.rs): runs the phrase model, and the vocal stage when the track has stems.
+async fn get_suggestions(P(tid): P<i64>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        Ok(crate::suggest::list_json(tid)?)
+    }).await
+}
+
+/// `{"confirm": [{rule, start_ms}, ...]}` (an empty list = all of them), `{"reject": [...]}` or `{"reset": true}`
+/// (offer the rejected ones again). Returns the suggestions that are left, the track's cues and, for a confirm,
+/// the undo id and how many hot-cue suggestions became memory cues because the slots were full.
+async fn post_suggestions(P(tid): P<i64>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let list = |k: &str| b[k].as_array().cloned();
+        let mut out = json!({});
+        if let Some(which) = list("confirm") {
+            out = crate::suggest::confirm(tid, &which)?;
+        } else if let Some(which) = list("reject") {
+            out["rejected"] = json!(crate::suggest::reject(tid, &which)?);
+        } else if b["reset"] == json!(true) {
+            crate::suggest::reset(tid)?;
+        }
+        out["cues"] = json!(library::cues(tid)?);
+        let rest = crate::suggest::list_json(tid)?;
+        for (k, v) in rest.as_object().into_iter().flatten() {
+            out[k] = v.clone();
+        }
+        Ok(out)
+    }).await
+}
+
+/// One-press grid fixes (grid.rs): {"fix": "double" | "halve" | "bar"}. One undo step each.
+async fn post_grid_fix(P(tid): P<i64>, Json(b): Json<Value>) -> R {
+    blocking(move || {
+        track_or_404(tid)?;
+        let fix = crate::grid::Fix::from_name(b["fix"].as_str().unwrap_or("")).ok_or_else(|| anyhow::anyhow!("fix is double, halve or bar"))?;
+        Ok(json!({"undo": crate::grid::apply(tid, fix)?}))
     }).await
 }
 
@@ -708,6 +752,19 @@ async fn prepare(Json(b): Json<Value>) -> R {
             .is_some_and(|p| crate::convert::state(id(r), std::path::Path::new(p))["deck_problem"].is_string())).map(|r| id(r)).collect();
         let a = queue_analysis(&analyse);
         let s = if stems.is_empty() { vec![] } else { queue_stems(&stems)? };
+        // Tracks analysed before automatic cues existed get theirs here (once per track; new analyses do it themselves).
+        let analysed: Vec<i64> = rows.iter().filter(|r| !r["analysed_at"].is_null()).map(|r| id(r)).collect();
+        if !analysed.is_empty() && !jobs::listing().iter().any(|j| j.kind == "auto_cues" && matches!(j.status.as_str(), "queued" | "running")) {
+            jobs::submit("auto_cues", "Automatic cues", "cpu", None, move |h| {
+                let mut placed = 0;
+                for (i, tid) in analysed.iter().enumerate() {
+                    if h.cancelled() { break }
+                    h.progress(i as f64 / analysed.len() as f64, &title_of(*tid));
+                    placed += crate::suggest::auto_place(*tid, None).unwrap_or(0);
+                }
+                Ok(Some(json!({"placed": placed})))
+            });
+        }
         let c: Vec<i64> = convert.iter().filter(|t| !jobs::pending_for(**t, "convert")).map(|&tid| {
             jobs::submit("convert", &format!("Convert for the deck: {}", title_of(tid)), "cpu", Some(tid), move |h| {
                 let out = crate::convert::convert(tid, &|f, m| h.progress(f, m), &|| h.cancelled())?;
@@ -1043,6 +1100,8 @@ pub fn router() -> Router {
         .route("/api/sampler/kits/{id}/stick", put(sampler_on_stick))
         .route("/api/sampler/kits/{id}/lanes/{lane}/sample", post(sampler_sample))
         .route("/api/sampler/samples/{sha1}", get(sampler_audio))
+        .route("/api/tracks/{tid}/grid", post(post_grid_fix))
+        .route("/api/tracks/{tid}/suggestions", get(get_suggestions).post(post_suggestions))
         .route("/api/tracks/{tid}/stems", delete(delete_stems))
         .route("/api/import", post(import_files))
         .route("/api/import/libraries", get(import_libraries))

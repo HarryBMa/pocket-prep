@@ -334,6 +334,7 @@ pub fn undo(history_id: i64) -> Result<bool> {
                 }
             }
             "import_restore" => crate::import::undo_on(c, &u)?,
+            "grid_undo" => { crate::grid::undo_on(c, u["track_id"].as_i64().unwrap_or(0))?; }
             "undelete" => {
                 let ids = u["ids"].as_array().cloned().unwrap_or_default();
                 c.execute(&format!("UPDATE tracks SET deleted=0 WHERE id IN ({})", marks(ids.len())),

@@ -257,6 +257,48 @@ fn band_envelopes(y: &[f32], sr: u32) -> [Vec<f64>; 4] {
     out
 }
 
+// ── Where the beat starts ────────────────────────────────────────────────────
+
+/// Where the kick drum comes in, for the first-kick marker (suggest.rs): `{first_kick_ms, kicks_before, ticks_before}`.
+///
+/// A beat of the grid "carries a kick" when the low band (under 200 Hz) rises on it: the loudest 60 ms from the beat
+/// are at least twice the mean level of the 70 ms before it, and at least 30 % of the track's usual on-beat level.
+/// `first_kick_ms` is the first beat of the first run of eight such beats in a row (null: no such run).
+/// `kicks_before` and `ticks_before` are the share of the beats before it that carry a kick, or the same kind of
+/// rise in the high band (hats, percussion): the marker needs few kicks before it; the high band says whether the
+/// intro is led by percussion or has no beat at all. `kicks_after`: the share of the 64 beats from it that carry a
+/// kick (a kick that keeps going, or one that stops again). (Against the mean, not the quietest moment before the beat: a steady noisy band always has
+/// a quiet moment, and would count as a beat.) `lo` and `hi` are the 150-per-second envelopes; the grid is the
+/// analysis' own.
+pub fn first_kick(lo: &[f64], hi: &[f64], first_beat_ms: f64, period_ms: f64) -> Value {
+    if period_ms <= 0.0 || lo.len() < 30 {
+        return json!({"first_kick_ms": null});
+    }
+    let col = |ms: f64| (ms / 1000.0 * COLS_PER_S as f64).round() as i64;
+    let onset = |x: &[f64], ms: f64| -> (f64, bool) {
+        let c = col(ms);
+        let at = |a: i64, b: i64| -> &[f64] { &x[a.clamp(0, x.len() as i64) as usize..b.clamp(0, x.len() as i64) as usize] };
+        let after = at(c - 1, c + 9).iter().cloned().fold(0.0, f64::max);
+        let before = at(c - 12, c - 2);
+        // Right at the start of the file there is nothing before the beat to rise from: the level decides.
+        (after, before.is_empty() || after >= 2.0 * (before.iter().sum::<f64>() / before.len() as f64).max(1e-9))
+    };
+    let n = ((lo.len() as f64 / COLS_PER_S as f64 * 1000.0 - first_beat_ms) / period_ms).floor().max(0.0) as usize;
+    let on_beats = |x: &[f64]| -> Vec<bool> {
+        let b: Vec<(f64, bool)> = (0..n).map(|i| onset(x, first_beat_ms + i as f64 * period_ms)).collect();
+        let usual = percentile(&b.iter().map(|b| b.0).collect::<Vec<_>>(), 75.0);
+        b.iter().map(|b| b.1 && b.0 >= 0.3 * usual).collect()
+    };
+    let (kick, tick) = (on_beats(lo), on_beats(hi));
+    let Some(i) = (0..n.saturating_sub(7)).find(|&i| kick[i..i + 8].iter().all(|k| *k)) else { return json!({"first_kick_ms": null}) };
+    let share = |f: &dyn Fn(usize) -> bool| if i == 0 { 0.0 } else { (0..i).filter(|k| f(*k)).count() as f64 / i as f64 };
+    // How steadily the kick keeps going once it is in: the share of the 64 beats from there that carry one.
+    let after = &kick[i..(i + 64).min(n)];
+    json!({"first_kick_ms": first_beat_ms + i as f64 * period_ms, "beats_before": i,
+           "kicks_before": share(&|k| kick[k]), "ticks_before": share(&|k| tick[k]),
+           "kicks_after": after.iter().filter(|k| **k).count() as f64 / after.len().max(1) as f64})
+}
+
 // ── Waveforms in rekordbox's formats ─────────────────────────────────────────
 
 fn waveforms(peak: &[f64], lo: &[f64], mid: &[f64], hi: &[f64]) -> Value {
@@ -327,12 +369,22 @@ pub fn add_shifted_key(t: &mut crate::db::Row) {
 /// later). The result is normalised the way the analysis writes it: the first beat in
 /// [0, period), and `downbeat_index` (0-3) the index of the first downbeat. Without a nudge the
 /// analysis comes back unchanged.
+///
+/// A track with a grid file (grid.rs: a half / double / bar line fix was used) takes its grid from that file, and
+/// the nudge counts from the values it had when the file was written.
 pub fn user_grid(a: &Value, track: &db::Row) -> Value {
     let off = track.get("grid_offset_ms").and_then(Value::as_f64).unwrap_or(0.0);
     let shift = track.get("downbeat_shift").and_then(Value::as_i64).unwrap_or(0);
+    let fixed = track.get("id").and_then(Value::as_i64).and_then(|id| crate::grid::onto(a, id));
+    let (fixed, off, shift) = match fixed {
+        Some((g, off0, shift0)) => (Some(g), off - off0, shift - shift0),
+        None => (None, off, shift),
+    };
+    let a = fixed.as_ref().unwrap_or(a);
     let period = a["period_ms"].as_f64().unwrap_or(0.0);
     // Beats per bar: the track row has the DJ's choice (or the analysed one, copied there); the analysis has its own.
-    let bpb = track.get("beats_per_bar").and_then(Value::as_i64).or(a["beats_per_bar"].as_i64()).filter(|b| (2..=12).contains(b)).unwrap_or(4);
+    let bpb = if fixed.is_some() { a["beats_per_bar"].as_i64() } else { track.get("beats_per_bar").and_then(Value::as_i64).or(a["beats_per_bar"].as_i64()) }
+        .filter(|b| (2..=12).contains(b)).unwrap_or(4);
     let mut out = a.clone();
     out["beats_per_bar"] = json!(bpb);
     if (off == 0.0 && shift == 0) || period <= 0.0 {
@@ -441,11 +493,13 @@ pub fn analyse_audio(audio: &AudioBuffer, stems: Option<&StemsRef>, bpm_range: (
         // planner, from the sections and the grid. The DJ can move them per track (tracks.mix_in_ms / mix_out_ms).
         "mix_in_ms": ms(clubcraft_core::planner::default_mix_in(&r)),
         "mix_out_ms": ms(clubcraft_core::planner::default_mix_out(&r)),
+        // Where the kick comes in (the first-kick marker, suggest.rs).
+        "kick_in": first_kick(&lo, &hi, first * 1000.0, beat * 1000.0),
         "sections": r.sections.iter().map(|s| json!({
             "kind": s.kind.label(), "start_ms": ms(s.start), "end_ms": ms(s.end), "bars": s.bars, "energy": s.energy,
             // Mean activity of drums, bass, other, vocals (0-1): the transition check reads clashes from it.
             "stems": s.stems})).collect::<Vec<_>>(),
-        // Auto cues: slot 1-4 = hot cue A-D.
+        // The analysis' own cue points, offered as suggestions (rules `section:start` ... `section:outro`).
         "auto_cues": auto_cues(&r.sections, &g).iter().map(|&(slot, t, label)| json!({
             "slot": slot, "start_ms": ms(t), "label": label})).collect::<Vec<_>>(),
         "mood_features": mood::features_json(&mood_features(&r, &lo, &mid, &hi, stems.is_some())),
@@ -564,17 +618,15 @@ pub fn analyse(track_id: i64, progress: &dyn Fn(f64, &str)) -> Result<Value> {
         c.execute("UPDATE tracks SET grid_source=?, grid_disagreement=?, tempo_doubt=?, bar_doubt=? WHERE id=?",
                   params![a["grid_source"].as_str(), dis, a["pulse"]["tempo_doubt"].as_f64(), a["pulse"]["bar_doubt"].as_f64(), track_id])?;
         mood::refresh(c)?;
-        // Place automatic cues only if the user hasn't set any.
-        let user: Option<i64> = c.query_row("SELECT 1 FROM cues WHERE track_id=? AND auto=0", [track_id], |r| r.get(0)).ok();
-        if user.is_none() {
-            c.execute("DELETE FROM cues WHERE track_id=? AND auto=1", [track_id])?;
-            for q in a["auto_cues"].as_array().into_iter().flatten() {
-                c.execute("INSERT INTO cues(track_id, slot, start_ms, label, auto) VALUES (?,?,?,?,1)",
-                          params![track_id, q["slot"].as_i64(), q["start_ms"].as_f64().map(|v| v as i64), q["label"].as_str()])?;
-            }
-        }
+        // No cue is placed here. The analysis' own points (`auto_cues`: start, first drop, breakdown, outro) are
+        // offered as suggestions (suggest.rs). Cues an earlier analysis placed (`auto` = 1) stay as they are, also
+        // through a re-analysis.
         Ok(())
     })?;
+    // The cue points measured to be accurate are placed now, once per track (suggest.rs); the others are suggestions.
+    if let Err(e) = crate::suggest::auto_place(track_id, Some(&audio)) {
+        eprintln!("automatic cues for track {track_id}: {e:#}");
+    }
     progress(1.0, "Done");
     Ok(a)
 }
@@ -642,6 +694,88 @@ mod tests {
         assert_eq!((src, dis.is_none(), g.bpm), ("clubcraft", true, 174.0));
         let (g, src, _) = choose_grid(Some(&pulse(124.0)), None, range);
         assert_eq!((src, g.bpm), ("pulse", 124.0));
+    }
+
+    /// A beatless intro of pads, then four on the floor from 8.0 s: the kick comes in there, and nothing before it
+    /// counts as a beat. With kicks from the first beat it is the first beat; a steady tone has no kick at all.
+    #[test]
+    fn first_kick_after_a_beatless_intro() {
+        let (sr, bpm) = (44100u32, 120.0);
+        let n = sr as usize * 30;
+        let kick_at = |start_s: f64| -> Vec<f32> {
+            (0..n).map(|i| {
+                let t = i as f64 / sr as f64;
+                let pad = 0.15 * (t * 220.0 * std::f64::consts::TAU).sin() + 0.1 * (t * 90.0 * std::f64::consts::TAU).sin();
+                let since = (t - start_s).rem_euclid(60.0 / bpm);
+                let kick = if t >= start_s && since < 0.12 { 0.8 * (-since * 30.0).exp() * (since * 60.0 * std::f64::consts::TAU).sin() } else { 0.0 };
+                (pad + kick) as f32
+            }).collect()
+        };
+        let find = |y: &[f32]| { let [_, lo, _, hi] = band_envelopes(y, sr); first_kick(&lo, &hi, 0.0, 500.0) };
+        let k = find(&kick_at(8.0));
+        assert_eq!((k["first_kick_ms"].as_f64(), k["beats_before"].as_i64()), (Some(8000.0), Some(16)), "{k}");
+        assert!(k["kicks_before"].as_f64().unwrap() < 0.1 && k["ticks_before"].as_f64().unwrap() < 0.1, "{k}");
+        assert_eq!(find(&kick_at(0.0))["first_kick_ms"].as_f64(), Some(0.0));
+        assert!(find(&kick_at(1e9))["first_kick_ms"].is_null());
+    }
+
+    /// Evaluation tool (not a test): the raw numbers behind `first_kick` for every audio file in a folder whose
+    /// analysis JSON is in the output folder: per beat, the low and high band's loudest 60 ms from the beat and the
+    /// quietest and the mean level of the 70 ms before it. Writes `<file name>.beats.json`.
+    ///   DKPRP_EVAL_IN=<folder> DKPRP_EVAL_OUT=<folder> cargo test -- --ignored beat_levels_folder --nocapture
+    #[test]
+    #[ignore]
+    fn beat_levels_folder() {
+        let (dir, out) = (std::path::PathBuf::from(std::env::var("DKPRP_EVAL_IN").unwrap()), std::path::PathBuf::from(std::env::var("DKPRP_EVAL_OUT").unwrap()));
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::library::is_audio(p)).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let Ok(text) = std::fs::read_to_string(out.join(format!("{name}.json"))) else { continue };
+            let a: Value = serde_json::from_str(&text).unwrap();
+            let audio = clubcraft_audio::decode::decode_native(&f).unwrap();
+            let mono: Vec<f32> = audio.left.iter().zip(&audio.right).map(|(l, r)| (l + r) / 2.0).collect();
+            let [_, lo, _, hi] = band_envelopes(&mono, audio.sample_rate);
+            let (first, period) = (a["first_beat_ms"].as_f64().unwrap(), a["period_ms"].as_f64().unwrap());
+            let n = ((lo.len() as f64 / COLS_PER_S * 1000.0 - first) / period).floor().max(0.0) as usize;
+            let stat = |x: &[f64], ms: f64| -> [f64; 3] {
+                let c = (ms / 1000.0 * COLS_PER_S).round() as i64;
+                let at = |a: i64, b: i64| -> &[f64] { &x[a.clamp(0, x.len() as i64) as usize..b.clamp(0, x.len() as i64) as usize] };
+                let bef = at(c - 12, c - 2);
+                [at(c - 1, c + 9).iter().cloned().fold(0.0, f64::max), bef.iter().cloned().fold(f64::INFINITY, f64::min).min(1e9),
+                 if bef.is_empty() { 0.0 } else { bef.iter().sum::<f64>() / bef.len() as f64 }]
+            };
+            let rows: Vec<Value> = (0..n).map(|i| { let t = first + i as f64 * period; json!([stat(&lo, t), stat(&hi, t)]) }).collect();
+            std::fs::write(out.join(format!("{name}.beats.json")), json!(rows).to_string()).unwrap();
+            eprintln!("{n} beats: {name}");
+        }
+    }
+
+    /// Evaluation tool (not a test): analyses every audio file in a folder as DKPRP does a new track (no stems,
+    /// default tempo range) and writes `<file name>.json` into the output folder, skipping files already done.
+    ///   DKPRP_EVAL_IN=<folder> DKPRP_EVAL_OUT=<folder> cargo test --release -- --ignored analyse_folder --nocapture
+    #[test]
+    #[ignore]
+    fn analyse_folder() {
+        let (dir, out) = (std::path::PathBuf::from(std::env::var("DKPRP_EVAL_IN").expect("set DKPRP_EVAL_IN")),
+                          std::path::PathBuf::from(std::env::var("DKPRP_EVAL_OUT").expect("set DKPRP_EVAL_OUT")));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::library::is_audio(p)).collect();
+        files.sort();
+        for (i, f) in files.iter().enumerate() {
+            let to = out.join(format!("{}.json", f.file_name().unwrap().to_string_lossy()));
+            if to.exists() {
+                continue;
+            }
+            match clubcraft_audio::decode::decode_native(f) {
+                Ok(audio) => {
+                    let a = analyse_audio(&audio, None, (85.0, 175.0));
+                    std::fs::write(&to, serde_json::to_vec(&a).unwrap()).unwrap();
+                    eprintln!("{}/{} {} bpm {} {}", i + 1, files.len(), a["grid_source"], a["bpm"], f.display());
+                }
+                Err(e) => eprintln!("{}/{} can't decode {}: {e:#}", i + 1, files.len(), f.display()),
+            }
+        }
     }
 
     /// The Pulse cross-check on real analysis: where PULSE001 finds a steady grid (124 BPM synthetic) its grid is used,
