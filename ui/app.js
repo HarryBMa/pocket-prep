@@ -2839,11 +2839,16 @@ async function loadExport() {
   const ticked = new Set($$("#exportPlaylists input:checked").map((i) => +i.value));
   $("#exportPlaylists").replaceChildren(...(lists.length ? lists.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p.id, checked: ticked.has(p.id) }), `${p.name} (${p.count})`))
     : [h("span", { class: "muted" }, "No playlists")]));
+  $("#jogArt").checked = !!state.settings?.export_jog_art;
   updatePlan();
 }
 $$("input[name=scope]").forEach((r) => r.addEventListener("change", () => { $("#exportPlaylists").hidden = $("input[name=scope]:checked").value !== "playlists"; updatePlan(); }));
 $("#exportPlaylists").addEventListener("change", updatePlan);
 $("#includeStems").addEventListener("change", updatePlan);
+// Covers for DECK001's jog display: a setting, so the choice carries over to the next export.
+$("#jogArt").addEventListener("change", async (e) => {
+  state.settings = await api("/api/settings", { method: "PUT", body: { export_jog_art: e.target.checked } });
+});
 $("#refreshDrives").addEventListener("click", loadExport);
 $("#allDrives").addEventListener("change", loadExport);
 function exportBody() {

@@ -2,3 +2,4 @@
 pub mod anlz;
 pub mod pdb;
 pub mod usb;
+pub mod wave;

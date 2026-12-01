@@ -23,6 +23,9 @@ POCKETDECK/grid/xxxxxxxx.json                     the beat grid as contract 0.1'
 POCKETDECK/osc.json                               show automation: OSC targets A-E, and which lane file belongs to
                                                   which track (docs/OSC.md)
 POCKETDECK/osc/xxxxxxxx.json                      OSC lanes of one track (only tracks that have lanes)
+POCKETDECK/wave/xxxxxxxx.dkw                      waveform: 1/5-beat bars on the grid (level, core, bass, mids, highs)
+                                                  and a 512-bin overview; binary, layout in src/export/wave.rs
+POCKETDECK/art/xxxxxxxx.jpg                       cover, 240 x 240 baseline JPEG for the jog display (Settings, off by default)
 ```
 
 ## Rule: everything in POCKETDECK/ is optional
