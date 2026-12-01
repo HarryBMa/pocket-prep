@@ -1305,18 +1305,24 @@ function renderDetail() {
         { label: "One semitone down", run: () => keyShiftBy(-1), disabled: keyShiftNow(t) <= -12 },
         keyShiftNow(t) ? { icon: "refresh", label: `As analysed (${t.camelot})`, run: () => keyShiftBy(-keyShiftNow(t)) } : null]) },
     h("b", {}, t.shifted_camelot || t.camelot), h("span", {}, t.shifted_key || t.musical_key || ""), t.key_shift ? h("span", { class: "shift-tag" }, fmtShift(t.key_shift)) : null) : null;
-  const gridPill = t.grid ? h("div", { class: "pill-ctl", role: "group", "aria-label": "Beat grid nudge" }, icon("nudge", "ic sm"),
+  // The grid tools. The group's name carries the rule for which tool to use (hover), from Syndicate's guide.
+  const clickOn = !!player.snap?.click?.on;
+  const gridPill = t.grid ? h("div", { class: "pill-ctl", role: "group", "aria-label": "Beat grid" },
+      h("span", { class: "pill-name", title: "Which tool? Every beat early or late by the same amount: nudge (‹ ›). Right at the start but drifting later: the tempo is wrong (÷2, ×2, or analyse again). Beats right but the bar count wrong: Bar +1. Check with the click near the start and near the end of the track, then Confirm." }, "Grid"),
+      h("button", { class: "tb small word", "aria-pressed": String(clickOn), disabled: player.engine ? null : true,
+        title: player.engine ? "A click on every beat of the grid while the track plays: hear whether the grid sits on the kicks" : "The click needs the practice engine (Settings > System > Player)",
+        onclick: () => { player.set({ click: { on: !clickOn } }); setTimeout(renderDetail, 150); } }, "Click"),
       h("button", { "aria-label": "Earlier by 1 ms ([, Shift for 10 ms)", title: "Earlier by 1 ms ([, Shift+[ for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? -10 : -1) }, "‹"),
       h("span", { id: "gridReadout", "aria-live": "polite" }, fmtNudge(gridNow(t))),
       h("button", { "aria-label": "Later by 1 ms (], Shift for 10 ms)", title: "Later by 1 ms (], Shift+] for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? 10 : 1) }, "›"),
-      h("button", { class: "tb small", "aria-label": "Move the bar start one beat later", title: "Bar line +1 beat (one undo step)", onclick: () => gridFix("bar") }, "+1"),
+      h("button", { class: "tb small word", "aria-label": "Move the bar start one beat later", title: "Bar line +1 beat (one undo step)", onclick: () => gridFix("bar") }, "Bar +1"),
       h("button", { class: "tb small", "aria-label": "Half tempo: keep every second beat", title: `Half tempo (${(t.grid.bpm / 2).toFixed(1)} BPM): every second beat, the others stay where they are`, onclick: () => gridFix("halve") }, "÷2"),
       h("button", { class: "tb small", "aria-label": "Double tempo: a beat between every two", title: `Double tempo (${(t.grid.bpm * 2).toFixed(1)} BPM): a beat between every two, the others stay where they are`, onclick: () => gridFix("double") }, "×2"),
-      t.grid_fix?.other_bar ? h("button", { class: "tb small", "aria-label": "The other bar line the analysis found", title: `The analysis' second choice for beat 1${t.grid_fix.other_bar.gap < 0 ? " (it has more downbeat evidence than the one chosen)" : ""}. Press again to go back.`, onclick: () => gridFix("other_bar") }, "1?") : null,
+      t.grid_fix?.other_bar ? h("button", { class: "tb small word", "aria-label": "The other bar line the analysis found", title: `The analysis' second choice for beat 1${t.grid_fix.other_bar.gap < 0 ? " (it has more downbeat evidence than the one chosen)" : ""}. Press again to go back.`, onclick: () => gridFix("other_bar") }, "Other bar") : null,
       t.grid_fix?.other_bpm ? h("span", { class: "muted", title: `PULSE001 is not sure of the tempo (${Math.round(t.grid_fix.doubt * 100)} % doubt): it may be ${t.grid_fix.other_bpm} BPM. Listen, then ×2 or ÷2 if it is.` }, `${t.grid.bpm.toFixed(1)} or ${t.grid_fix.other_bpm}?`) : null,
       h("button", { class: "tb small grid-ok", "aria-pressed": String(!!t.grid_ok_at), "aria-label": t.grid_ok_at ? "Beat grid confirmed: click to unconfirm" : "Confirm the beat grid by ear",
-        title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
-      h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid", onclick: gridReset }, icon("refresh", "ic sm")))
+        title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm"), t.grid_ok_at ? "Confirmed" : "Confirm"),
+      h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid: drops your nudges and fixes", onclick: gridReset }, icon("refresh", "ic sm")))
     : h("span", { class: "muted", title: "The beat grid appears after analysis" }, icon("nudge", "ic sm"));
   // Mix in / out: where this track enters and leaves a mix. Analysed by default (hollow), yours once you set them
   // (I / O at the playhead, or a click on the readout to jump there). The card gets them for the deck's autopilot.

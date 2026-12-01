@@ -879,3 +879,7 @@ button.link { border: 0; background: none; padding: 0 4px 0 0; color: var(--acce
 /* ── Track lock ───────────────────────────────────────────────────────────── */
 .lock-btn[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
 .row-lock { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--ink-3); }
+
+/* A tool group's name: it says what the group is for, and its hover text says how to use it. */
+.pill-name { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); padding: 0 6px 0 8px; cursor: help; }
+.pill-ctl .tb.small.word, .pill-ctl .tb.small.grid-ok { width: auto; padding: 0 8px; gap: 5px; font-size: 12.5px; white-space: nowrap; }
