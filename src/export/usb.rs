@@ -2,7 +2,7 @@
 //!
 //! Layout written (rekordbox-compatible, so CDJs can read it too):
 //!
-//!   Contents/<Artist>/<Album>/<file>                  the audio files, copied byte for byte
+//!   Contents/<Artist>/<Album>/<name>.wav | .aiff      the audio as 16-bit PCM (src/pcm.rs)
 //!   PIONEER/rekordbox/export.pdb                      track database
 //!   PIONEER/USBANLZ/Pxxx/xxxxxxxx/ANLZ0000.DAT|.EXT   beat grid, waveforms, cues
 //!   PIONEER/Artwork/00001/a<id>.jpg (+ _m.jpg)        cover art
@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use crate::db::{self, Row};
 use super::{anlz, pdb, wave};
-use crate::{analysis, config, library, stems};
+use crate::{analysis, config, library, pcm, stems};
 
 pub fn safe(name: Option<&str>, fallback: &str) -> String {
     let cleaned: String = name.unwrap_or("").trim().chars()
@@ -207,10 +207,26 @@ fn free_space(root: &Path) -> u64 {
         .max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space()).unwrap_or(0)
 }
 
-/// The file that goes on the drive: the converted copy (src/convert.rs) when there is one, else the original.
+/// The track's own file (the source of the PCM copy that goes on the drive, src/pcm.rs).
 pub fn track_path(t: &Row) -> PathBuf {
-    let original = PathBuf::from(t["path"].as_str().unwrap_or(""));
-    crate::convert::deck_file(t["id"].as_i64().unwrap_or(0), &original)
+    PathBuf::from(t["path"].as_str().unwrap_or(""))
+}
+
+/// The format the export writes audio in (Settings: WAV, or AIFF).
+pub fn audio_format() -> pcm::Format {
+    pcm::Format::from_setting(config::load_settings()["export_audio"].as_str())
+}
+
+/// Bytes the track's audio takes on the drive: 16-bit PCM of its length, or the original when that would pass 4 GB
+/// (or the length isn't known yet).
+fn audio_bytes(t: &Row) -> u64 {
+    let pcm = pcm::bytes_for(t["duration"].as_f64().unwrap_or(0.0), t["sample_rate"].as_u64().unwrap_or(44_100) as u32);
+    if pcm > 44 && pcm <= pcm::MAX_BYTES { pcm } else { std::fs::metadata(track_path(t)).map(|m| m.len()).unwrap_or_else(|_| t["file_size"].as_u64().unwrap_or(0)) }
+}
+
+/// A track too long for a 4 GB WAV / AIFF file: its original is exported instead.
+fn too_long(t: &Row) -> bool {
+    pcm::bytes_for(t["duration"].as_f64().unwrap_or(0.0), t["sample_rate"].as_u64().unwrap_or(44_100) as u32) > pcm::MAX_BYTES
 }
 
 /// Gain in dB that brings a track of `lufs` to the target loudness in Settings, kept within -12..+6 dB; 0 when unknown.
@@ -234,18 +250,14 @@ fn details(tracks: &[Row], include_stems: bool) -> Vec<Value> {
     let osc_target_on = crate::osc::card_targets().iter().any(|t| t["enabled"] == json!(true));
     tracks.iter().map(|t| {
         let tid = t["id"].as_i64().unwrap_or(0);
-        let original = PathBuf::from(t["path"].as_str().unwrap_or(""));
-        let src = track_path(t);
+        let original = track_path(t);
         let mut notes: Vec<String> = vec![];
         let mut skipped = false;
         if !original.exists() {
             notes.push("The file is missing, so this track is skipped".into());
             skipped = true;
-        } else if let Some(why) = deck_problem(&src) {
-            notes.push(format!("{why}. It is still exported (CDJs play it); use Convert for the deck"));
-        }
-        if src != original && !skipped {
-            notes.push("The 16-bit FLAC copy is exported instead of the original".into());
+        } else if too_long(t) {
+            notes.push("Too long for a WAV or AIFF file (over 4 GB), so the original file is exported".into());
         }
         if t["analysed_at"].is_null() {
             notes.push("Not analysed yet: it will be analysed during the export".into());
@@ -281,15 +293,15 @@ fn details(tracks: &[Row], include_stems: bool) -> Vec<Value> {
                                if osc_target_on { "" } else { ", but no OSC target is switched on in Settings → OSC, so the deck sends them nowhere" }));
         }
         json!({"id": tid, "title": t["title"], "artist": t["artist"], "skipped": skipped,
-               "bytes": std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0), "notes": notes})
+               "bytes": if skipped { 0 } else { audio_bytes(t) }, "notes": notes})
     }).collect()
 }
 
 fn warnings(tracks: &[Row]) -> Vec<Value> {
     tracks.iter().filter_map(|t| {
-        // A converted copy is what is exported, so it is the file that has to be playable.
+        // The export writes 16-bit PCM, which the deck plays. Only a file too long for that goes out as it is.
         let p = track_path(t);
-        p.exists().then(|| deck_problem(&p)).flatten()
+        (p.exists() && too_long(t)).then(|| deck_problem(&p)).flatten()
             .map(|why| json!({"track_id": t["id"], "title": t["title"], "problem": why}))
     }).collect()
 }
@@ -299,7 +311,7 @@ pub fn plan(root: &str, playlist_ids: Option<&[i64]>, include_stems: bool) -> Re
     let (tracks, pls) = collect(playlist_ids)?;
     let mut need = 0u64;
     for t in &tracks {
-        need += std::fs::metadata(track_path(t)).map(|m| m.len()).unwrap_or_else(|_| t["file_size"].as_u64().unwrap_or(0));
+        need += audio_bytes(t);
         if include_stems {
             need += std::fs::metadata(stems::stem_file(t["id"].as_i64().unwrap_or(0))).map(|m| m.len()).unwrap_or(0);
         }
@@ -345,8 +357,9 @@ struct Written {
     tid: i64,
     card_path: String,
     title: String,
-    src: PathBuf,
+    /// The audio file on the card and the size written for it in export.pdb and the hints file.
     dst: PathBuf,
+    bytes: u64,
     anlz: PathBuf,
     hints: PathBuf,
     stems: Option<(PathBuf, PathBuf)>,
@@ -385,7 +398,11 @@ fn validate(root: &Path, written: &[Written], n_tracks: usize) -> Value {
     };
     for w in written {
         files += 1;
-        problems.extend(same_size(&w.src, &w.dst, "audio file", &w.title));
+        match size(&w.dst) {
+            Some(n) if n == w.bytes => {}
+            Some(n) => problems.push(format!("{}: the audio file on the card is {n} bytes, {} were written", w.title, w.bytes)),
+            None => problems.push(format!("{}: the audio file is missing from the card", w.title)),
+        }
         if let Some((a, b)) = &w.stems { files += 1; problems.extend(same_size(a, b, "stems file", &w.title)); }
         for name in ["ANLZ0000.DAT", "ANLZ0000.EXT"] {
             files += 1;
@@ -472,6 +489,8 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
     let jog_art = config::load_settings().get("export_jog_art").and_then(Value::as_bool).unwrap_or(false);
     let mut sidecars: Vec<String> = vec![];   // waveform sidecars and jog covers this export wrote or kept
     let mut osc_index = Map::new();
+    let format = audio_format();
+    let mut used_paths: std::collections::HashSet<String> = Default::default();
 
     for (n, t) in tracks.iter().enumerate() {
         if cancel() {
@@ -493,16 +512,40 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
         let t = db::track(tid)?.unwrap_or_else(|| t.clone());
         let s = |k: &str| t[k].as_str().map(str::to_string);
 
-        // 1. Audio file, copied byte for byte (never converted or resampled here; `src` is the converted copy only
-        //    if you asked for one with "Convert for the deck")
-        let fname = src.file_name().map(|f| f.to_string_lossy().to_string());
-        let rel_audio = format!("Contents/{}/{}/{}", safe(s("artist").as_deref(), "Unknown Artist"),
-                                safe(s("album").as_deref(), "Unknown Album"),
-                                safe(fname.as_deref(), &format!("{tid}.{}", library::ext(&src))));
-        let dst = root.join(&rel_audio);
-        if copy_if_changed(&src, &dst)? {
-            copied += 1;
-        }
+        // 1. Audio file: 16-bit PCM (WAV or AIFF, src/pcm.rs) made from the decode the analysis used, so the grid
+        //    and cues sit on the same samples. A file too long for PCM (over 4 GB) is copied as it is.
+        let stem = src.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| tid.to_string());
+        let folder = format!("Contents/{}/{}", safe(s("artist").as_deref(), "Unknown Artist"), safe(s("album").as_deref(), "Unknown Album"));
+        let name_for = |ext: &str| {
+            let rel = format!("{folder}/{}", safe(Some(&format!("{stem}.{ext}")), &format!("{tid}.{ext}")));
+            // Two tracks whose files differ only in their ending ("x.mp3", "x.flac") would both become "x.wav".
+            if used_paths.contains(&rel.to_lowercase()) { format!("{folder}/{}", safe(Some(&format!("{stem} ({tid}).{ext}")), &format!("{tid}.{ext}"))) } else { rel }
+        };
+        let mut rel_audio = name_for(format.ext());
+        let mut dst = root.join(&rel_audio);
+        let newer = |a: &Path, b: &Path| matches!((std::fs::metadata(a).and_then(|m| m.modified()), std::fs::metadata(b).and_then(|m| m.modified())), (Ok(x), Ok(y)) if x >= y);
+        let tag = |k: &str| s(k).unwrap_or_default();
+        let tags = [("TIT2", tag("title")), ("TPE1", tag("artist")), ("TALB", tag("album")), ("TCON", tag("genre")),
+                    ("TKEY", tag("musical_key")), ("TBPM", t["bpm"].as_f64().map(|b| format!("{b:.2}")).unwrap_or_default()),
+                    ("TYER", t["year"].as_i64().filter(|y| *y > 0).map(|y| y.to_string()).unwrap_or_default())];
+        // Already there from an earlier export (and the source hasn't changed since): not made again.
+        let made = match pcm::rate_of(&dst).filter(|_| newer(&dst, &src)) {
+            Some(rate) => Ok(pcm::Exported { rate, bytes: std::fs::metadata(&dst)?.len() }),
+            None => pcm::export(&src, &dst, format, &tags).inspect(|_| copied += 1),
+        };
+        let (out_rate, out_bytes, pcm_made) = match made {
+            Ok(e) => (e.rate, e.bytes, true),
+            Err(e) if e.to_string().contains("too long") => {
+                rel_audio = name_for(&library::ext(&src));
+                dst = root.join(&rel_audio);
+                if copy_if_changed(&src, &dst)? {
+                    copied += 1;
+                }
+                (0, std::fs::metadata(&src)?.len(), false)
+            }
+            Err(e) => return Err(e),
+        };
+        used_paths.insert(rel_audio.to_lowercase());
         let audio_path = format!("/{rel_audio}");
 
         // 2. Analysis files. The beat grid: as contract 0.1's sidecar when the track has a steady grid, and the PQTZ beats
@@ -538,9 +581,14 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
             artwork_rows.push((art_id, format!("/PIONEER/Artwork/00001/a{tid}.jpg")));
         }
 
-        // 4. Database row: rate, bit depth and bitrate from the file itself
-        let tags = library::read_tags(&src);
-        let depth = lofty::read_from_path(&src).ok().and_then(|f| lofty::prelude::AudioFile::properties(&f).bit_depth()).unwrap_or(16);
+        // 4. Database row: rate, bit depth, bitrate and size of the file on the card
+        let (rate, bitrate, depth) = if pcm_made {
+            (out_rate, out_rate * 32 / 1000, 16)
+        } else {
+            let tags = library::read_tags(&src);
+            (tags.sample_rate.unwrap_or(t["sample_rate"].as_u64().unwrap_or(0) as u32), tags.bitrate.unwrap_or(0),
+             lofty::read_from_path(&src).ok().and_then(|f| lofty::prelude::AudioFile::properties(&f).bit_depth()).unwrap_or(16) as u32)
+        };
         let artist_id = name_id("artist", s("artist").as_deref(), 0);
         let added = t["added_at"].as_f64().and_then(|v| chrono::DateTime::from_timestamp(v as i64, 0))
             .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_else(|| today.clone());
@@ -552,15 +600,14 @@ pub(crate) fn export_to(root: &str, playlist_ids: Option<&[i64]>, include_stems:
             genre_id: name_id("genre", s("genre").as_deref(), 0), key_id: name_id("key", s("musical_key").as_deref(), 0),
             artwork_id: art_id, color_id: num("color") as u8, bpm: num("bpm"),
             duration_s: (a["duration_ms"].as_f64().unwrap_or(num("duration") * 1000.0) / 1000.0).round() as u16,
-            sample_rate: tags.sample_rate.unwrap_or(t["sample_rate"].as_u64().unwrap_or(0) as u32),
-            bitrate: tags.bitrate.unwrap_or(0), file_size: std::fs::metadata(&src)?.len() as u32,
+            sample_rate: rate, bitrate, file_size: out_bytes as u32,
             sample_depth: depth as u16, year: num("year") as u16, rating: num("rating") as u8,
             track_number: num("track_number") as u32, comment: s("comment").unwrap_or_default(),
-            date_added: added, analyze_date: today.clone(), file_type: file_type(&library::ext(&src)),
+            date_added: added, analyze_date: today.clone(), file_type: file_type(&library::ext(&dst)),
         };
         database.add(pdb::T_TRACKS, pdb::track_row(&row, n));
         exported.push(tid);
-        let mut w = Written { tid, card_path: audio_path.clone(), title: s("title").unwrap_or_default(), src: src.clone(), dst: dst.clone(), anlz: adir.clone(), hints: PathBuf::new(), stems: None };
+        let mut w = Written { tid, card_path: audio_path.clone(), title: s("title").unwrap_or_default(), dst: dst.clone(), bytes: out_bytes, anlz: adir.clone(), hints: PathBuf::new(), stems: None };
 
         // 5. Pocket Deck extras: stems and phrase data
         let ext_id = format!("{tid:08X}");
@@ -989,7 +1036,9 @@ mod export_tests {
         let side = std::fs::read(&wave_file).unwrap();
         let a = analysis::load_analysis(tid).unwrap();
         let (fb, spb) = (a["first_beat_ms"].as_f64().unwrap() / 1000.0, a["period_ms"].as_f64().unwrap() / 1000.0);
-        assert!(wave::still_valid(&side, fb, spb, std::fs::metadata(&song).unwrap().len()), "sidecar header");
+        // The audio file on the card is the export's PCM, not the source file: its size is in the hints (contract 0.2 rule 5).
+        let hints: Value = serde_json::from_slice(&std::fs::read(card.join(format!("POCKETDECK/analysis/{tid:08X}.json"))).unwrap()).unwrap();
+        assert!(wave::still_valid(&side, fb, spb, hints["file_size"].as_u64().unwrap()), "sidecar header");
         assert_eq!(u32::from_le_bytes(side[12..16].try_into().unwrap()), 44_100);
         let bars = u32::from_le_bytes(side[44..48].try_into().unwrap()) as f64;
         assert!((bars - 40.0 / spb * 5.0).abs() < 12.0, "{bars} bars of 1/5 beat over 40 s");
@@ -1021,7 +1070,10 @@ mod export_tests {
         let (pdb_id, title, path) = &tracks[0];
         assert_eq!(title, "Testartist - Testsång");
         assert!(card.join(path.trim_start_matches('/')).exists(), "audio missing at {path}");
-        assert_eq!(std::fs::read(card.join(path.trim_start_matches('/'))).unwrap(), std::fs::read(&song).unwrap(), "audio not byte-identical");
+        // The audio is 16-bit PCM made from the source: a 16-bit source arrives sample for sample.
+        let samples = |f: &Path| { let a = clubcraft_audio::decode::decode_native(f).unwrap(); (a.sample_rate, pcm::to_i16(&a.left, &a.right, true)) };
+        assert!(path.ends_with("/Testartist - Testsång.wav"), "{path}");
+        assert!(samples(&card.join(path.trim_start_matches('/'))) == samples(&song), "audio not sample-identical");
         let names: Vec<String> = r.iter_rows::<PlaylistTreeNode>().unwrap().map(|p| Ok(p.name.clone().into_string().unwrap())).collect().unwrap();
         assert_eq!(names, ["Fredag"]);
         assert_eq!(r.iter_rows::<PlaylistEntry>().unwrap().count().unwrap(), 1);
@@ -1119,8 +1171,8 @@ mod export_tests {
         assert_eq!((t["camelot"].clone(), t["energy"].clone(), t["bpm"].clone()), (analysed["camelot"].clone(), analysed["energy"].clone(), analysed["bpm"].clone()));
         assert_eq!(t["edited"].as_str(), Some("[]"));
 
-        // "Convert for the deck": the export writes the 16-bit FLAC copy instead of the original, and removing the copy
-        // brings the original back.
+        // WAV by default, AIFF as a setting. Whatever the format: export.pdb, the ANLZ files, the hints and stems.json
+        // name the file that is on the card, with its size; the grid, the cues and the samples are the same.
         let audio_files = |card: &Path| -> Vec<String> {
             let mut v = vec![];
             let mut stack = vec![card.join("Contents")];
@@ -1131,15 +1183,90 @@ mod export_tests {
             }
             v
         };
-        assert!(audio_files(&card).iter().all(|f| f.ends_with(".wav")), "{:?}", audio_files(&card));
-        crate::convert::convert(tid, &|_, _| {}, &|| false).unwrap();
-        assert_eq!(db::track(tid).unwrap().map(|t| crate::convert::state(tid, Path::new(t["path"].as_str().unwrap()))["deck_copy"].clone()), Some(json!(true)));
+        // rekordcrate keeps these fields private: read them from its debug print.
+        let field = |dbg: &str, name: &str| -> u64 {
+            let at = dbg.find(&format!(" {name}: ")).unwrap_or_else(|| panic!("no {name} in {dbg}")) + name.len() + 3;
+            dbg[at..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+        };
+        // (path, samples) of the track `title` after checking every reference to its audio file.
+        let check_card = |card: &Path, title: &str, ext: &str, rate: u64| -> (String, Vec<i16>) {
+            let pdb = std::fs::read(card.join("PIONEER/rekordbox/export.pdb")).unwrap();
+            let mut r = Reader::open_non_persistent(std::io::Cursor::new(pdb.as_slice()), DatabaseType::Plain).unwrap();
+            let rows: Vec<(u32, String, String, String)> = r.iter_rows::<Track>().unwrap()
+                .map(|t| Ok((t.id.0, t.offsets.inner.title.clone().into_string().unwrap(), t.offsets.inner.file_path.clone().into_string().unwrap(), format!("{t:?}"))))
+                .collect().unwrap();
+            let (id, _, path, dbg) = rows.iter().find(|t| t.1 == title).unwrap_or_else(|| panic!("{title} not in export.pdb"));
+            let file = card.join(path.trim_start_matches('/'));
+            let size = std::fs::metadata(&file).unwrap_or_else(|_| panic!("no audio at {path}")).len();
+            assert!(path.ends_with(ext), "{path}");
+            assert_eq!((field(dbg, "file_size"), field(dbg, "sample_rate"), field(dbg, "sample_depth"), field(dbg, "bitrate")), (size, rate, 16, rate * 32 / 1000), "{path}");
+            assert_eq!(pcm::rate_of(&file), Some(rate as u32));
+            let hints: Value = serde_json::from_slice(&std::fs::read(card.join(format!("POCKETDECK/analysis/{id:08X}.json"))).unwrap()).unwrap();
+            assert_eq!((hints["file_path"].as_str(), hints["file_size"].as_u64()), (Some(path.as_str()), Some(size)));
+            for name in ["ANLZ0000.DAT", "ANLZ0000.EXT"] {
+                let anlz = ANLZ::read(&mut std::io::Cursor::new(&std::fs::read(card.join(anlz_rel(*id)).join(name)).unwrap())).unwrap();
+                assert!(anlz.sections.iter().any(|s| matches!(&s.content, Content::Path(p) if p.path.to_string() == *path)), "{name} names another file");
+            }
+            let a = clubcraft_audio::decode::decode_native(&file).unwrap();
+            assert_eq!(a.sample_rate as u64, rate);
+            (path.clone(), pcm::to_i16(&a.left, &a.right, true))
+        };
+        let title = "Testartist - Testsång";
         export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
-        assert!(audio_files(&card).iter().any(|f| f.ends_with(".flac")), "{:?}", audio_files(&card));
-        assert_eq!(audio_files(&card).len(), 1, "the WAV copy the FLAC replaced is removed: {:?}", audio_files(&card));
-        crate::convert::remove(tid);
-        assert!(crate::convert::existing(tid, Path::new(db::track(tid).unwrap().unwrap()["path"].as_str().unwrap())).is_none());
-        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();     // the original again
+        assert!(audio_files(&card).iter().all(|f| f.ends_with(".wav")), "{:?}", audio_files(&card));
+        let (wav_path, wav_samples) = check_card(&card, title, ".wav", 44_100);
+        let (wav_grid, wav_cues) = (grid(&card), read_back_cues(&card).unwrap());
+        let stems_key = |card: &Path| -> Vec<String> {
+            serde_json::from_slice::<Value>(&std::fs::read(card.join("POCKETDECK/stems.json")).unwrap()).unwrap()["tracks"].as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(stems_key(&card), [wav_path.clone()]);
+        // A second export finds the file there and doesn't write it again.
+        let again = export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(again["copied"], json!(0), "{again}");
+
+        let aiff_card = tmp.join("card_aiff");
+        config::save_settings(json!({"export_audio": "aiff"}).as_object().unwrap()).unwrap();
+        let s = export_to(&aiff_card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
+        config::save_settings(json!({"export_audio": "wav"}).as_object().unwrap()).unwrap();
+        assert_eq!(s["check"]["problems"], json!([]), "{}", s["check"]);
+        assert!(audio_files(&aiff_card).iter().all(|f| f.ends_with(".aiff")), "{:?}", audio_files(&aiff_card));
+        let (aiff_path, aiff_samples) = check_card(&aiff_card, title, ".aiff", 44_100);
+        assert_eq!(aiff_path, wav_path.replace(".wav", ".aiff"));
+        assert_eq!(stems_key(&aiff_card), [aiff_path.clone()]);
+        assert!(aiff_samples == wav_samples, "AIFF and WAV hold different samples");
+        assert_eq!((grid(&aiff_card), read_back_cues(&aiff_card).unwrap()), (wav_grid, wav_cues), "grid or cues differ between WAV and AIFF");
+        let tags = library::read_tags(&aiff_card.join(aiff_path.trim_start_matches('/')));
+        assert_eq!(tags.title, title);
+
+        // An MP3 (LAME, 1105 samples of encoder delay): the decoder cuts the delay and padding as the file's LAME tag
+        // says, the analysis runs on that, and the WAV on the card is the same decode sample for sample, so the grid
+        // fits it. (A player that decodes the MP3 without reading the LAME tag starts 25 ms late; a WAV has no such case.)
+        let mp3 = tmp.join("music").join("Pulse 128.mp3");
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pcm/pulse_128bpm.mp3"), &mp3).unwrap();
+        let mid = library::import_paths(&[mp3.to_string_lossy().to_string()]).unwrap()[0];
+        let a = analysis::analyse(mid, &|_, _| {}).unwrap();
+        library::set_cues(mid, &[json!({"slot": 1, "start_ms": 1900})]).unwrap();
+        library::add_to_playlist(pl["id"].as_i64().unwrap(), &[mid]).unwrap();
+        let mp3_card = tmp.join("card_mp3");
+        let s = export_to(&mp3_card.to_string_lossy(), None, false, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(s["check"]["problems"], json!([]), "{}", s["check"]);
+        let (_, mp3_samples) = check_card(&mp3_card, "Pulse 128", ".wav", 44_100);
+        let decoded = clubcraft_audio::decode::decode_native(&mp3).unwrap();
+        assert_eq!(decoded.left.len(), 24 * 44_100, "the decode has the source's length: delay and padding cut");
+        assert_eq!(mp3_samples.len(), decoded.left.len() * 2);
+        assert!(mp3_samples == pcm::to_i16(&decoded.left, &decoded.right, false), "the WAV is not the analysed decode");
+        assert!((a["duration_ms"].as_f64().unwrap() - decoded.left.len() as f64 / 44.1).abs() < 1.0, "analysis and export differ in length");
+        // The pulses are 468.75 ms apart from 0 in the source; the grid, on the decode's timeline, sits on them in the WAV.
+        let (first, period) = (a["first_beat_ms"].as_f64().unwrap(), a["period_ms"].as_f64().unwrap());
+        assert!((period - 468.75).abs() < 0.5, "{period}");
+        let onset = |ms: f64| {
+            let at = (ms * 44.1) as usize;
+            let energy = |r: std::ops::Range<usize>| r.map(|i| (mp3_samples[2 * i] as f64).powi(2)).sum::<f64>();
+            energy(at..at + 1323) / (energy(at.saturating_sub(1323)..at) + 1.0)
+        };
+        assert!(onset(first + 8.0 * period) > 2.0, "beat 9 of the grid is not on a pulse in the WAV: ratio {}", onset(first + 8.0 * period));
+        db::tx(|c| Ok(c.execute("UPDATE tracks SET deleted=1 WHERE id=?", [mid])?)).unwrap();
+        export_to(&card.to_string_lossy(), None, true, &|_, _| {}, &|| false).unwrap();
 
         // stems.json: keyed by the PDB path, pointing at a decodable 8-channel FLAC of the right length.
         let manifest: Value = serde_json::from_slice(&std::fs::read(card.join("POCKETDECK/stems.json")).unwrap()).unwrap();

@@ -4,7 +4,7 @@ A Pocket Prep export is a **standard rekordbox USB export** plus an optional Poc
 folder. CDJs, XDJs and rekordbox read the standard part; the Pocket Deck reads both.
 
 ```
-Contents/<Artist>/<Album>/<file>                  audio, copied byte for byte
+Contents/<Artist>/<Album>/<name>.wav | .aiff      audio as 16-bit PCM, 44.1 / 48 kHz (src/pcm.rs)
 PIONEER/rekordbox/export.pdb                      the library: tracks, playlists, keys, artwork
 PIONEER/USBANLZ/Pxxx/xxxxxxxx/ANLZ0000.DAT|.EXT   beat grid, waveforms, hot and memory cues
 PIONEER/Artwork/00001/a<id>.jpg (+ _m.jpg)        cover art

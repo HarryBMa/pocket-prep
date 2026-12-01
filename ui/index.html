@@ -248,6 +248,8 @@
                   <label>Lowest BPM <input name="bpm_min" type="number" min="40" max="200"></label>
                   <label>Highest BPM <input name="bpm_max" type="number" min="60" max="300"></label>
                 </div>
+                <label>Audio on the drive <select name="export_audio" title="The export writes every track as 16-bit PCM (44.1 or 48 kHz), which the deck and CDJs play directly. AIFF carries the title and artist in the file; WAV does not (the player gets them from the rekordbox database on the drive).">
+                  <option value="wav">WAV</option><option value="aiff">AIFF</option></select></label>
                 <label>Loudness target (LUFS) <input name="target_lufs" type="number" min="-20" max="-3" step="0.5" title="The export writes the gain (dB) that brings each track to this loudness; the deck can use it to level tracks"></label>
               </fieldset>
               <fieldset>

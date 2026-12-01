@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, modelcheck, models, mood, osc, oscpilot, player, roformer, sampler, sets, stems, transitions, vocals};
+use crate::{analysis, config, controllers, deck_link, firmware, import, jobs, library, midi, modelcheck, models, mood, osc, oscpilot, player, roformer, sampler, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -176,10 +176,7 @@ async fn list_tracks(Query(tq): Query<TrackQuery>) -> R {
         };
         tracks.iter_mut().for_each(analysis::add_shifted_key);
         for t in tracks.iter_mut() {
-            let (id, path) = (t["id"].as_i64().unwrap_or(0), PathBuf::from(t["path"].as_str().unwrap_or("")));
-            if let Some(m) = convert::state(id, &path).as_object() {
-                m.iter().for_each(|(k, v)| { t.insert(k.clone(), v.clone()); });
-            }
+            let path = PathBuf::from(t["path"].as_str().unwrap_or(""));
             t.insert("file_missing".into(), json!(!path.exists()));
         }
         // Words and field:value filters (library::Filter: bpm:120-128 key:8A~ has:cues ...).
@@ -225,10 +222,6 @@ async fn get_track(P(tid): P<i64>) -> R {
         let pls: Vec<Value> = db::query("SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id=?", &[json!(tid)])?
             .into_iter().map(|r| r["playlist_id"].clone()).collect();
         t.insert("playlists".into(), json!(pls));
-        if let Some(m) = convert::state(tid, &PathBuf::from(t["path"].as_str().unwrap_or(""))).as_object() {
-            m.iter().for_each(|(k, v)| { t.insert(k.clone(), v.clone()); });
-        }
-        t.insert("deck_copy_bytes".into(), json!(t["path"].as_str().and_then(|p| convert::existing(tid, std::path::Path::new(p))).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len())));
         Ok(json!(t))
     }).await
 }
@@ -588,25 +581,6 @@ async fn remove_tracks(Json(b): Json<Value>) -> R {
     blocking(move || Ok(json!({"undo": library::remove_tracks(&ids(&b, "ids"))?}))).await
 }
 
-/// "Convert for the deck" (src/convert.rs): 16-bit FLAC copies the deck can play. With "remove": true it deletes the
-/// copies, so the original is exported again.
-async fn convert_tracks(Json(b): Json<Value>) -> R {
-    blocking(move || {
-        let ids = ids(&b, "ids");
-        if b["remove"].as_bool().unwrap_or(false) {
-            ids.iter().for_each(|&id| convert::remove(id));
-            return Ok(json!({"removed": ids.len()}));
-        }
-        let jobs: Vec<i64> = ids.iter().filter(|t| !jobs::pending_for(**t, "convert")).map(|&tid| {
-            jobs::submit("convert", &format!("Convert for the deck: {}", title_of(tid)), "cpu", Some(tid), move |h| {
-                let out = convert::convert(tid, &|f, m| h.progress(f, m), &|| h.cancelled())?;
-                Ok(Some(json!({"bytes": std::fs::metadata(out)?.len()})))
-            })
-        }).collect();
-        Ok(json!({"jobs": jobs}))
-    }).await
-}
-
 async fn analyse_tracks(Json(b): Json<Value>) -> R {
     blocking(move || Ok(json!({"jobs": queue_analysis(&ids(&b, "ids"))}))).await
 }
@@ -748,8 +722,6 @@ async fn prepare(Json(b): Json<Value>) -> R {
         let analyse: Vec<i64> = rows.iter().filter(|r| r["analysed_at"].is_null()).map(|r| id(r)).collect();
         let stems: Vec<i64> = rows.iter().filter(|r| matches!(r["intent"].as_str(), Some("vocal" | "remix" | "section")) && !matches!(r["stems"].as_str(), Some("done" | "queued" | "running")))
             .map(|r| id(r)).collect();
-        let convert: Vec<i64> = rows.iter().filter(|r| r["intent"] != "backup" && r["path"].as_str()
-            .is_some_and(|p| crate::convert::state(id(r), std::path::Path::new(p))["deck_problem"].is_string())).map(|r| id(r)).collect();
         let a = queue_analysis(&analyse);
         let s = if stems.is_empty() { vec![] } else { queue_stems(&stems)? };
         // Tracks analysed before automatic cues existed get theirs here (once per track; new analyses do it themselves).
@@ -765,13 +737,8 @@ async fn prepare(Json(b): Json<Value>) -> R {
                 Ok(Some(json!({"placed": placed})))
             });
         }
-        let c: Vec<i64> = convert.iter().filter(|t| !jobs::pending_for(**t, "convert")).map(|&tid| {
-            jobs::submit("convert", &format!("Convert for the deck: {}", title_of(tid)), "cpu", Some(tid), move |h| {
-                let out = crate::convert::convert(tid, &|f, m| h.progress(f, m), &|| h.cancelled())?;
-                Ok(Some(json!({"bytes": std::fs::metadata(out)?.len()})))
-            })
-        }).collect();
-        Ok(json!({"analyse": a.len(), "stems": s.len(), "convert": c.len()}))
+        // "convert" stays in the answer for the interface: nothing needs converting, the export writes PCM for every track.
+        Ok(json!({"analyse": a.len(), "stems": s.len(), "convert": 0}))
     }).await
 }
 
@@ -1109,7 +1076,6 @@ pub fn router() -> Router {
         .route("/api/import/apply", post(import_apply))
         .route("/api/tracks/remove", post(remove_tracks))
         .route("/api/analyse", post(analyse_tracks))
-        .route("/api/convert", post(convert_tracks))
         .route("/api/stems", post(make_stems))
         .route("/api/prepare", post(prepare))
         .route("/api/transitions", post(transitions_from))

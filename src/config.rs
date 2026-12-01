@@ -35,6 +35,7 @@ pub fn defaults() -> Value {
                                         // needle (the deck's own model: CPU, 4 stems, built in, less clean than htdemucs)
         // Suggested cues (suggest.rs): which rules are on, and the gap (bars) before a vocal entry.
         "cue_rules": crate::suggest::default_rules(),
+        "export_audio": "wav",          // the audio the export writes: 16-bit PCM as "wav" or "aiff" (src/pcm.rs)
         "target_lufs": -9.0,            // loudness the deck should play tracks at; the export writes the gain to get there
         // Show automation (src/osc.rs, docs/OSC.md): where OSC lanes are sent, targets A-E as in OSC/PILOT.
         // The export writes the ones with a host to POCKETDECK/osc.json, so the deck needs no setup of its own.
