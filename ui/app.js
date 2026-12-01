@@ -1239,6 +1239,7 @@ function renderDetail() {
   const t = state.current;
   const d = $("#detail");
   if (!t) { fill(d); return; }
+  waveOverlays();
   const field = (label, key, type = "text") => {
     const inp = h("input", { type, value: t[key] ?? "", step: key === "bpm" ? "0.01" : null });
     inp.addEventListener("change", () => saveField(key, type === "number" ? (inp.value === "" ? null : +inp.value) : inp.value));
@@ -1309,9 +1310,9 @@ function renderDetail() {
   const clickOn = !!player.snap?.click?.on;
   const gridPill = t.grid ? h("div", { class: "pill-ctl", role: "group", "aria-label": "Beat grid" },
       h("span", { class: "pill-name", title: "Which tool? Every beat early or late by the same amount: nudge (‹ ›). Right at the start but drifting later: the tempo is wrong (÷2, ×2, or analyse again). Beats right but the bar count wrong: Bar +1. Check with the click near the start and near the end of the track, then Confirm." }, "Grid"),
-      h("button", { class: "tb small word", "aria-pressed": String(clickOn), disabled: player.engine ? null : true,
+      h("button", { class: "tb small", "aria-pressed": String(clickOn), "aria-label": "Metronome on the grid", disabled: player.engine ? null : true,
         title: player.engine ? "A click on every beat of the grid while the track plays: hear whether the grid sits on the kicks" : "The click needs the practice engine (Settings > System > Player)",
-        onclick: () => { player.set({ click: { on: !clickOn } }); setTimeout(renderDetail, 150); } }, "Click"),
+        onclick: () => { player.set({ click: { on: !clickOn } }); setTimeout(renderDetail, 150); } }, icon("metronome", "ic sm")),
       h("button", { "aria-label": "Earlier by 1 ms ([, Shift for 10 ms)", title: "Earlier by 1 ms ([, Shift+[ for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? -10 : -1) }, "‹"),
       h("span", { id: "gridReadout", "aria-live": "polite" }, fmtNudge(gridNow(t))),
       h("button", { "aria-label": "Later by 1 ms (], Shift for 10 ms)", title: "Later by 1 ms (], Shift+] for 10 ms)", onclick: (e) => gridNudge(e.shiftKey ? 10 : 1) }, "›"),
@@ -1321,7 +1322,7 @@ function renderDetail() {
       t.grid_fix?.other_bar ? h("button", { class: "tb small word", "aria-label": "The other bar line the analysis found", title: `The analysis' second choice for beat 1${t.grid_fix.other_bar.gap < 0 ? " (it has more downbeat evidence than the one chosen)" : ""}. Press again to go back.`, onclick: () => gridFix("other_bar") }, "Other bar") : null,
       t.grid_fix?.other_bpm ? h("span", { class: "muted", title: `PULSE001 is not sure of the tempo (${Math.round(t.grid_fix.doubt * 100)} % doubt): it may be ${t.grid_fix.other_bpm} BPM. Listen, then ×2 or ÷2 if it is.` }, `${t.grid.bpm.toFixed(1)} or ${t.grid_fix.other_bpm}?`) : null,
       h("button", { class: "tb small grid-ok", "aria-pressed": String(!!t.grid_ok_at), "aria-label": t.grid_ok_at ? "Beat grid confirmed: click to unconfirm" : "Confirm the beat grid by ear",
-        title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm"), t.grid_ok_at ? "Confirmed" : "Confirm"),
+        title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
       h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid: drops your nudges and fixes", onclick: gridReset }, icon("refresh", "ic sm")))
     : h("span", { class: "muted", title: "The beat grid appears after analysis" }, icon("nudge", "ic sm"));
   // Mix in / out: where this track enters and leaves a mix. Analysed by default (hollow), yours once you set them
@@ -1353,16 +1354,7 @@ function renderDetail() {
       t.has_artwork ? h("img", { class: "tp-art", src: `/api/tracks/${t.id}/artwork`, alt: "" }) : h("div", { class: "tp-art", "aria-hidden": "true" }, icon("library")),
       h("div", { class: "tp-id" },
         h("div", { class: "tp-title", title: t.path }, t.title || ""),
-        h("div", { class: "tp-artist" }, t.artist || "Unknown artist"),
-        // Time signature: a drop-down under the artist, not a control in the grid row.
-        t.grid ? (() => {
-          const sig = h("select", { class: "tp-sig" + (wasEdited(t, "beats_per_bar") ? " edited" : ""), "aria-label": "Time signature (beats per bar)",
-            title: wasEdited(t, "beats_per_bar") ? "Set by you. Choose Analysed to go back to the analysis" : "From the analysis. Change it here if the bar count is wrong" },
-            h("option", { value: "", selected: !wasEdited(t, "beats_per_bar") }, `Analysed (${bpb(t.grid)}/4)`),
-            [3, 4, 6].map((n) => h("option", { value: n, selected: wasEdited(t, "beats_per_bar") && bpb(t.grid) === n }, `${n}/4`)));
-          sig.addEventListener("change", () => saveField("beats_per_bar", sig.value === "" ? null : +sig.value));
-          return sig;
-        })() : null),
+        h("div", { class: "tp-artist" }, t.artist || "Unknown artist")),
       h("div", { class: "tp-meta" },
         t.bpm ? h("b", { title: "BPM" }, fmtBpm(t.bpm)) : null, keyEl, moodPicker(t), energyBars(t.energy),
         intentPicker(t),
@@ -1388,19 +1380,16 @@ function renderDetail() {
       h("button", { class: "tb", "aria-pressed": String(!!state.cueEdit), "aria-label": "Edit cues: clear or name them, memory cues", title: "Edit cues",
         onclick: () => { state.cueEdit = !state.cueEdit; renderDetail(); } }, icon("pencil")),
       state.sel ? h("div", { class: "pill-ctl sel", role: "group", "aria-label": "Selected section" },
-        h("span", { class: "sel-text", title: "Drag on the waveform to change it" }, h("b", {}, `${state.sel.bars || "—"} bars`), ` ${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}`),
+        h("span", { class: "sel-text", title: "Click a pad or press 1–8 to put it there as a loop. Drag on the waveform to change it" }, h("b", {}, `${state.sel.bars || "—"} bars`), ` ${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}`),
         h("button", { class: "tb small", "aria-label": "Move the selection one bar earlier", title: "One bar earlier", onclick: () => nudgeSel(-1) }, "‹"),
         h("button", { class: "tb small", "aria-label": "Move the selection one bar later", title: "One bar later", onclick: () => nudgeSel(1) }, "›"),
-        h("button", { class: "tb small word", "aria-pressed": String(!!state.loop), title: "Hear it loop (L)", onclick: toggleLoop }, icon("repeat", "ic sm"), "Listen"),
+        h("button", { class: "tb small", "aria-pressed": String(!!state.loop), "aria-label": "Hear it loop", title: "Hear it loop (L)", onclick: toggleLoop }, icon("repeat", "ic sm")),
         h("button", { class: "tb small word", title: "Save as a loop without a pad (Enter): a memory cue with an end, which the card carries as a loop", onclick: saveLoop }, "Save loop"),
         h("button", { class: "tb small word", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, "Stems"),
-        h("span", { class: "sel-hint" }, "or a pad / 1–8"),
         h("button", { class: "tb small", "aria-label": "Clear the selection", title: "Clear (Esc)", onclick: () => setSel(null) }, icon("x", "ic sm"))) : null,
-      mixPill, gridPill, stemsCtl, practiceButton(), oscButton(),
+      // While a section is selected the row is about that section: the mix points and grid tools step aside.
+      state.sel ? null : mixPill, state.sel ? null : gridPill, stemsCtl, practiceButton(), oscButton(),
       h("span", { class: "spacer" }),
-      h("span", { class: "zoom", role: "group", "aria-label": "Waveform zoom" },
-        h("button", { "aria-label": "Zoom out", title: "Zoom out", onclick: () => zoomWave(0.5) }, "−"),
-        h("button", { "aria-label": "Zoom in", title: "Zoom in", onclick: () => zoomWave(2) }, "+")),
       h("button", { class: "tb", "aria-pressed": String(!!state.detailsOpen), "aria-label": "Track details: tags, rating, phrases, why this mood", title: "Track details",
         onclick: () => { state.detailsOpen = !state.detailsOpen; renderDetail(); } }, icon("info"))),
     state.cueEdit ? memList : null,
@@ -1681,6 +1670,24 @@ async function saveLoop() {
   cues.push({ slot: 0, start_ms: s.start_ms, end_ms: s.end_ms, label: null, auto: 0 });
   state.sel = null; state.loop = false; syncLoop();
   putCues(cues, `${s.bars}-bar loop saved`).catch(fail);
+}
+// What belongs to the waveform sits on it: the time signature in its top left corner (a click offers the others) and
+// the zoom in its bottom right. Both are rebuilt with the open track, and again when the waveform itself is rebuilt.
+function waveOverlays() {
+  const t = state.current;
+  waveStack.querySelectorAll(".wave-ov").forEach((e) => e.remove());
+  if (!t) return;
+  if (t.grid) {
+    const own = wasEdited(t, "beats_per_bar"), n = bpb(t.grid);
+    waveStack.append(h("button", { class: "wave-ov wave-sig" + (own ? " edited" : ""), "aria-label": `Time signature ${n}/4`,
+      title: own ? `${n}/4, set by you. Click to change it or go back to the analysis` : `${n}/4 from the analysis. Click to change it if the bars are counted wrong`,
+      onclick: (e) => openMenu(e.currentTarget, [{ head: "Beats in a bar" },
+        { label: "As analysed", checked: !own, run: () => saveField("beats_per_bar", null) },
+        ...[3, 4, 6].map((k) => ({ label: `${k}/4`, checked: own && n === k, run: () => saveField("beats_per_bar", k) }))]) }, `${n}/4`));
+  }
+  waveStack.append(h("span", { class: "wave-ov wave-zoom", role: "group", "aria-label": "Waveform zoom" },
+    h("button", { "aria-label": "Zoom out", title: "Zoom out", onclick: () => zoomWave(0.5) }, "−"),
+    h("button", { "aria-label": "Zoom in", title: "Zoom in", onclick: () => zoomWave(2) }, "+")));
 }
 // Right-click on a pad: what can be done with that cue. A cue is a point or a loop; the menu turns one into the other.
 function cueMenu(at, cue) {
@@ -2124,6 +2131,7 @@ function buildWaves() {
   state.ws.once("ready", () => state.regions.enableDragSelection({ color: withAlpha(cssVar("--accent") || "#f0574c", 0.22), drag: false, resize: false }));
   state.regions.on("region-created", (r) => { if (r.id.startsWith("x-")) return; const sel = dragSel(r.start * 1000, r.end * 1000); r.remove(); if (sel) setSel(sel); });
   waveBox.append(h("span", { class: "lane-tip" }, "FULL MIX"));
+  waveOverlays();
   const overviewRow = () => { waveStack.append(h("span", { class: "wlabel", style: "color:#8a8a90", title: "Overview" }, h("i")), overviewBox); overviewBox.append(h("span", { class: "lane-tip" }, "OVERVIEW")); markActiveLane(); };
   if (!state.stemPeaks) return overviewRow();
   for (const name of STEM_ORDER) {
