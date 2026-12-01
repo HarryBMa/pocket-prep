@@ -16,3 +16,7 @@ tools/needle/build/
 tools/needle/.venv/
 tools/needle/listening/
 __pycache__/
+
+# 4 s of a MUSDB18-HQ song and its stems (NEEDLE001 package): third-party music, never in git
+tests/fixtures/needle/mix.f32
+tests/fixtures/needle/stems.f16

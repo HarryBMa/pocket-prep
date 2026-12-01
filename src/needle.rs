@@ -162,8 +162,16 @@ mod tests {
 
     /// The same separation as PyTorch (fixtures from export_needle_c.py): > 50 dB on every stem, and the four
     /// stems add up to the mix.
+    ///
+    /// The fixtures are 4 s of a MUSDB18-HQ song and its stems: third-party music, so they are not in git
+    /// (.gitignore). They come with the NEEDLE001 package (MANIFEST.md has their MD5s); without them this test
+    /// says so and passes, and `modelcheck` still runs NEEDLE001 on generated audio.
     #[test]
     fn matches_pytorch() {
+        if !std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/needle/mix.f32").exists() {
+            eprintln!("skipped: tests/fixtures/needle/mix.f32 and stems.f16 are not here (copy them from the NEEDLE001 package)");
+            return;
+        }
         let mix = read_f32("mix.f32");
         let want = read_f16("stems.f16");
         let n = mix.len() / 2;
@@ -188,8 +196,8 @@ mod tests {
 
     #[test]
     fn cancel_returns_none() {
-        let mix = read_f32("mix.f32");
-        let (l, r): (Vec<f32>, Vec<f32>) = mix.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+        let l = crate::testaudio::music(44100, 4.0, 124.0, 0.1, crate::testaudio::A_MINOR);
+        let r = l.clone();
         assert!(Needle::open().unwrap().separate(&l, &r, 1, |_| false).unwrap().is_none());
     }
 }
