@@ -31,7 +31,7 @@ struct Ui;
 pub const TRACK_COLUMNS: &str = "id, path, title, artist, album, genre, year, duration, bpm, musical_key, camelot, energy, \
     rating, color, comment, stems, analysed_at, added_at, artwork IS NOT NULL AS has_artwork, grid_offset_ms, downbeat_shift, key_shift, \
     mood, mood_manual, mood_conf, edited, lufs, lead_s, tail_s, mix_in_ms, mix_out_ms, intent, grid_ok_at, \
-    stems_range, stem_quality, stems_model, clip_pct, first_vocal_ms, bitrate, sample_rate, beats_per_bar, practice, grid_source, grid_disagreement, tempo_doubt, bar_doubt, (SELECT COUNT(*) FROM cues WHERE cues.track_id = tracks.id AND slot > 0) AS hot_cues";
+    stems_range, stem_quality, stems_model, clip_pct, first_vocal_ms, bitrate, sample_rate, beats_per_bar, practice, grid_source, grid_disagreement, tempo_doubt, bar_doubt, locked, (SELECT COUNT(*) FROM cues WHERE cues.track_id = tracks.id AND slot > 0) AS hot_cues";
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
@@ -78,7 +78,8 @@ fn title_of(tid: i64) -> String {
 }
 
 fn queue_analysis(track_ids: &[i64]) -> Vec<i64> {
-    track_ids.iter().filter(|t| !jobs::pending_for(**t, "analyse")).map(|&tid| {
+    // A locked track keeps its prepared data: it is not analysed again until it is unlocked.
+    track_ids.iter().filter(|t| !jobs::pending_for(**t, "analyse") && !db::is_locked(**t)).map(|&tid| {
         jobs::submit("analyse", &format!("Analyse: {}", title_of(tid)), "cpu", Some(tid), move |h| {
             analysis::analyse(tid, &|f, m| h.progress(f, m))?;
             Ok(None)

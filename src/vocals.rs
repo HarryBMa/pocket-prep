@@ -65,7 +65,7 @@ pub fn after_separation(track_id: i64, stems: &StemAudio) -> Result<()> {
     db::tx(|c| Ok(c.execute("UPDATE tracks SET first_vocal_ms=? WHERE id=?", rusqlite::params![first, track_id])?))?;
     if let Some(ms) = first {
         let mut cues = library::cues(track_id)?;
-        if !cues.iter().any(|q| q["label"].as_str() == Some("Vocal")) {
+        if !db::is_locked(track_id) && !cues.iter().any(|q| q["label"].as_str() == Some("Vocal")) {
             cues.push(json!({"slot": 0, "start_ms": ms, "label": "Vocal", "auto": 1}).as_object().unwrap().clone());
             library::set_cues(track_id, &cues.into_iter().map(Value::Object).collect::<Vec<_>>())?;
         }

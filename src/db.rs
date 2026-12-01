@@ -119,7 +119,10 @@ pub fn conn() -> MutexGuard<'static, Connection> {
                             // tempo / bar line is wrong (pulse.rs). All from the analysis.
                             ("grid_source", "TEXT"), ("grid_disagreement", "TEXT"), ("tempo_doubt", "REAL"), ("bar_doubt", "REAL"),
                             // stems_model: the model that made the stems file (htdemucs, BS-RoFormer SW, NEEDLE001); NULL = before this.
-                            ("stems_model", "TEXT")] {
+                            ("stems_model", "TEXT"),
+                            // locked: 1 = the DJ has checked this track; its grid, cues and mix points refuse changes
+                            // (LOCKED_FIELDS, library::set_cues, grid::apply) until it is unlocked.
+                            ("locked", "INTEGER")] {
             let has: bool = c.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name=?").unwrap()
                 .exists([col]).unwrap();
             if !has {
@@ -225,7 +228,17 @@ pub fn marks(n: usize) -> String {
 
 const TRACK_EDITABLE: &[&str] = &["title", "artist", "album", "genre", "comment", "year", "rating", "color", "bpm", "musical_key",
                                     "grid_offset_ms", "downbeat_shift", "key_shift", "mood", "mood_manual", "camelot", "energy", "edited",
-                                    "mix_in_ms", "mix_out_ms", "intent", "grid_ok_at", "beats_per_bar", "practice"];
+                                    "mix_in_ms", "mix_out_ms", "intent", "grid_ok_at", "beats_per_bar", "practice", "locked"];
+/// What a locked track refuses to change: the prepared data the deck plays from. Tags, rating, mood and intent stay
+/// editable (they change how the track is found, not how it plays).
+const LOCKED_FIELDS: &[&str] = &["bpm", "musical_key", "camelot", "grid_offset_ms", "downbeat_shift", "key_shift", "mix_in_ms",
+                                 "mix_out_ms", "grid_ok_at", "beats_per_bar"];
+pub const LOCKED_MESSAGE: &str = "This track is locked. Unlock it to change its grid, cues or mix points.";
+
+/// Whether the DJ locked this track (see LOCKED_FIELDS).
+pub fn is_locked(track_id: i64) -> bool {
+    one("SELECT locked FROM tracks WHERE id=?", &[json!(track_id)]).ok().flatten().is_some_and(|r| r["locked"] == json!(1))
+}
 pub const INTENTS: &[&str] = &["mix", "vocal", "remix", "section", "backup"];
 
 /// The deck's key shift range, semitones either way (deck-stretch DS_MAX_SHIFT).
@@ -256,6 +269,10 @@ fn checked_fields(fields: &Row) -> Result<Vec<(String, Value)>> {
 /// Writes checked fields to one track; returns the old values.
 fn write_fields(c: &Connection, id: i64, fields: &[(String, Value)]) -> Result<Map<String, Value>> {
     let before = query_on(c, "SELECT * FROM tracks WHERE id=?", &[json!(id)])?.pop().unwrap_or_default();
+    // A locked track keeps its prepared data; the edit that locks or unlocks it is always let through.
+    if before.get("locked") == Some(&json!(1)) && !fields.iter().any(|(k, _)| k == "locked") && fields.iter().any(|(k, _)| LOCKED_FIELDS.contains(&k.as_str())) {
+        return Err(anyhow::anyhow!(LOCKED_MESSAGE));
+    }
     // Column names come from TRACK_EDITABLE only, so formatting them in is safe.
     let sets = fields.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", ");
     let mut args: Vec<Value> = fields.iter().map(|(_, v)| v.clone()).collect();

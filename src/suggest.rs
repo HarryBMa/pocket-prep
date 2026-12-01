@@ -455,7 +455,7 @@ const AUTO_RULES: [&str; 5] = ["section:start", "section:outro", "phrase:drop", 
 /// The automatic cues of a track, once per rule: when it is analysed, or (a track analysed before) when its suggestions are
 /// first asked for. A cue the DJ deletes afterwards is not placed again. Off with the rule `auto_place`.
 pub fn auto_place(track_id: i64, audio: Option<&clubcraft_audio::AudioBuffer>) -> Result<usize> {
-    if rules()["auto_place"] == json!(false) {
+    if rules()["auto_place"] == json!(false) || db::is_locked(track_id) {
         return Ok(0);
     }
     // Which rules have had their one go on this track. `auto_done: true` is from before `kick_in` existed.

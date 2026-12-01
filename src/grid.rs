@@ -197,6 +197,9 @@ fn set_bpm(c: &Connection, track_id: i64, g: &Value) -> Result<()> {
 
 /// Apply a fix to a track. Returns the app history id (its Undo calls `undo_on`).
 pub fn apply(track_id: i64, f: Fix) -> Result<i64> {
+    if db::is_locked(track_id) {
+        return Err(anyhow!(db::LOCKED_MESSAGE));
+    }
     let t = db::track(track_id)?.ok_or_else(|| anyhow!("unknown track"))?;
     let a = analysis::load_analysis(track_id).ok_or_else(|| anyhow!("Analyse the track first: there's no beat grid to fix"))?;
     let now = analysis::user_grid(&a, &t);
@@ -526,6 +529,21 @@ pub fn library_test(tmp: &std::path::Path) {
     assert!(db::undo(h3).unwrap() && db::undo(h2).unwrap() && db::undo(h1).unwrap());
     assert_eq!(beats(), before);
     assert!(!db::tx(|c| undo_on(c, track_id)).unwrap(), "nothing left to undo");
+
+    // A locked track keeps its grid, cues and mix points; its tags stay editable; unlocking opens it again.
+    let edit = |f: Value| db::update_track(track_id, f.as_object().unwrap());
+    edit(json!({"locked": 1})).unwrap();
+    assert!(db::is_locked(track_id));
+    let cues_before = crate::library::cues(track_id).unwrap();
+    for refused in [crate::library::set_cues(track_id, &[]).map(|_| ()), apply(track_id, Fix::Double).map(|_| ()),
+                    edit(json!({"grid_offset_ms": 12.0})), edit(json!({"mix_in_ms": 1000}))] {
+        assert_eq!(refused.unwrap_err().to_string(), db::LOCKED_MESSAGE);
+    }
+    assert_eq!((crate::library::cues(track_id).unwrap(), beats()), (cues_before, before.clone()), "a refused edit changed nothing");
+    assert_eq!(crate::suggest::auto_place(track_id, None).unwrap(), 0, "no automatic cue on a locked track");
+    edit(json!({"rating": 4})).unwrap();
+    edit(json!({"locked": 0, "grid_offset_ms": 0.0})).unwrap();
+    crate::library::set_cues(track_id, &[]).unwrap();
     let _ = std::fs::remove_file(path(track_id));
     db::tx(|c| Ok(c.execute("UPDATE tracks SET deleted=1 WHERE id=?", [track_id])?)).unwrap();
 }

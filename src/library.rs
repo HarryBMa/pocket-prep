@@ -582,6 +582,9 @@ pub fn cues(track_id: i64) -> Result<Vec<Row>> {
 /// `source` (an imported cue's program) is kept only while the cue is as it was imported: a cue the DJ moves,
 /// resizes or renames is the DJ's own from then on (contract 0.2: edited cues become `user`).
 pub fn set_cues(track_id: i64, new: &[Value]) -> Result<i64> {
+    if db::is_locked(track_id) {
+        return Err(anyhow::anyhow!(db::LOCKED_MESSAGE));
+    }
     let before = cues(track_id)?;
     let mut seen = vec![];
     let mut clean = vec![];
