@@ -3,7 +3,8 @@
 //! `htdemucs.onnx` (174 MB, the stems model) is not bundled on Windows and Linux: it is fetched
 //! once, when the user asks, into `<data>/models/`, and checked against the SHA-256 that the build
 //! pinned in `models/manifest.json` (CI writes that file from the exported model it also publishes
-//! as a release asset; in a development checkout it is `{}` and the model is used from `models/`).
+//! as a release asset; the file in git pins the model published as release `models-htdemucs-1`, and a
+//! development checkout also uses the model from `models/`).
 //! On macOS the CoreML model is still bundled. The small files (`htdemucs.json`, the 12 MB mood
 //! model) ship in the app and are copied next to the fetched one, so ClubCraft reads one folder.
 //! After that first fetch nothing needs a network.
@@ -206,5 +207,17 @@ mod tests {
         assert!(e.to_string().contains("doesn't match"), "{e}");
         assert!(!to.exists() && !to.with_extension("part").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The address and hash this build pins really give the model (174 MB from the network: run on request).
+    #[test]
+    #[ignore]
+    fn the_pinned_stems_model_downloads_and_matches() {
+        let m = manifest();
+        let (url, sha) = (m[STEMS_MODEL]["url"].as_str().expect("no url pinned"), m[STEMS_MODEL]["sha256"].as_str().expect("no hash pinned"));
+        let to = std::env::temp_dir().join(format!("dkprp_fetch_{}.onnx", std::process::id()));
+        download(url, sha, m[STEMS_MODEL]["bytes"].as_u64(), &to, &|_, _| {}, &|| false).unwrap();
+        assert_eq!(std::fs::metadata(&to).unwrap().len(), m[STEMS_MODEL]["bytes"].as_u64().unwrap());
+        let _ = std::fs::remove_file(&to);
     }
 }

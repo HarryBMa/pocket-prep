@@ -1,1 +1,7 @@
-{}
+{
+ "htdemucs.onnx": {
+  "sha256": "19e446227cd8b34440cec13f4bb6dc27f13630c8a46a27f774421aa4c206a47d",
+  "bytes": 174264754,
+  "url": "https://github.com/HarryBMa/pocket-prep/releases/download/models-htdemucs-1/htdemucs.onnx"
+ }
+}
