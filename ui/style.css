@@ -875,3 +875,7 @@ button.link { border: 0; background: none; padding: 0 4px 0 0; color: var(--acce
 .pad.loop { border-radius: 20px; }   /* a pad that holds a loop is round */
 .tb.word { width: auto; padding: 0 8px; gap: 5px; font-size: 12.5px; white-space: nowrap; }
 .sel-hint { font-size: 12px; color: var(--ink-2); white-space: nowrap; padding: 0 4px; }
+
+/* ── Track lock ───────────────────────────────────────────────────────────── */
+.lock-btn[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
+.row-lock { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--ink-3); }

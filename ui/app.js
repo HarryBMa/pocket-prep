@@ -529,7 +529,7 @@ function renderTracks() {
                          class: (state.selected.has(t.id) ? "sel" : "") + (state.current?.id === t.id ? " playing" : "") },
       h("td", { class: "c-idx num" }, String(i + 1)),
       h("td", { class: "c-art" }, artCell(t)),
-      h("td", { class: "c-title", "data-edit": "title", title: t.path }, t.color ? h("span", { class: "swatch", style: `background:${COLORS[t.color]}`, title: COLOR_NAMES[t.color] }) : null, t.title || "",
+      h("td", { class: "c-title", "data-edit": "title", title: t.path }, t.locked ? h("span", { class: "row-lock", title: "Locked: checked, and protected from changes" }, icon("lock", "ic sm")) : null, t.color ? h("span", { class: "swatch", style: `background:${COLORS[t.color]}`, title: COLOR_NAMES[t.color] }) : null, t.title || "",
         // In the Needs-attention view each row says what is wrong, so nobody has to open the track to find out.
         state.filter === "attention" && issues(t).length ? h("div", { class: "attn-list" }, issues(t).map((s) => h("div", {}, s))) : null),
       h("td", { class: "c-artist", "data-edit": "artist" }, t.artist || h("span", { class: "muted" }, "Unknown")),
@@ -671,6 +671,8 @@ function trackMenuItems(t, ids = [t.id]) {
   return [
     !many ? { icon: "play", label: state.current?.id === t.id && state.focus ? "Playing" : "Open", hint: "↵", run: () => openFocus(t.id) } : null,
     !many && t.analysed_at ? { icon: "shuffle", label: "Mixes with this", title: "Rank the library as the next track after this one, with the reasons", run: () => { state.mixBase = t.id; state.selected.clear(); $('#filters [data-filter="mixes"]').click(); } } : null,
+    (() => { const all = sel.every((x) => x.locked); return { icon: all ? "unlock" : "lock", label: (all ? "Unlock" : "Lock") + n("tracks"),
+      title: all ? "Let the grid, cues and mix points change again" : "Protect the grid, cues and mix points from changes", run: () => setLock(ids, !all) }; })(),
     { head: many ? `Prepare ${ids.length} as` : "Prepare as" },
     ...INTENTS.map(([id, label, about]) => ({ label, title: about, checked: intents.size === 1 && intents.has(id), run: () => setIntent(ids, id) })),
     "-",
@@ -1254,10 +1256,10 @@ function renderDetail() {
     const cue = t.cues.find((c) => c.slot === i + 1), loop = cue && cue.end_ms != null;
     const pad = h("button", { class: "pad" + (cue ? " set" : "") + (loop ? " loop" : ""), style: `--cue:${CUE_COLORS[i]}`,
                               title: state.sel ? `Put the selected ${state.sel.bars} bars on ${letter} as a loop (key ${i + 1})${cue ? `; replaces what ${letter} holds (undo brings it back)` : ""}`
-                                   : cue ? `Jump to ${letter}${loop ? " and select its loop" : ""} (key ${i + 1}; right-click to clear)` : `Set ${letter} at the playhead (key ${i + 1})`,
+                                   : cue ? `Jump to ${letter}${loop ? " and select its loop" : ""} (key ${i + 1}). Right-click: name, loop length, clear` : `Set ${letter} at the playhead (key ${i + 1})`,
                               "aria-label": state.sel ? `Put the selection on ${letter} as a loop` : cue ? `Hot ${loop ? "loop" : "cue"} ${letter} at ${fmtMs(cue.start_ms)}` : `Set hot cue ${letter}` }, letter);
     pad.addEventListener("click", () => padPress(i + 1));
-    pad.addEventListener("contextmenu", (e) => { e.preventDefault(); if (cue) setCue(i + 1, null).catch(fail); });
+    pad.addEventListener("contextmenu", (e) => { e.preventDefault(); if (cue) cueMenu(e, cue); });
     return h("div", { class: "pad-w" }, pad, h("span", { class: "pad-t" }, cue ? (cue.label || (loop ? `${loopBars(cue)} bars` : fmtMs(cue.start_ms))) : "–"),
       cue && state.cueEdit ? h("button", { class: "pad-x", "aria-label": `Clear hot cue ${letter}`, title: "Clear", onclick: () => setCue(i + 1, null).catch(fail) }, "×") : null,
       cue && state.cueEdit ? h("button", { class: "pad-n", "aria-label": `Name hot cue ${letter}`, title: "Name this cue", onclick: () => renameCue(cue) }, "✎") : null);
@@ -1360,6 +1362,11 @@ function renderDetail() {
         intentPicker(t),
         t.lufs != null ? h("span", { class: "muted", title: `${t.lufs.toFixed(1)} LUFS. The export writes ${fmtGain(t)} for the deck (target ${state.settings?.target_lufs ?? -9} LUFS).` }, `${t.lufs.toFixed(1)} LUFS`) : null,
         h("span", { class: "muted", title: "Length" }, fmtTime(t.duration))),
+      // Checked a track? Lock it: its grid, cues and mix points then refuse changes (the server refuses, not only the page).
+      h("button", { class: "tb word lock-btn", "aria-pressed": String(!!t.locked),
+        title: t.locked ? "Locked: the grid, cues and mix points can't change. Click to unlock"
+                        : "Lock this track once you have checked it. Its grid, cues and mix points then can't change by accident",
+        onclick: () => setLock([t.id], !t.locked) }, icon(t.locked ? "lock" : "unlock", "ic sm"), t.locked ? "Locked" : "Lock"),
       h("button", { class: "tb", "aria-label": "Track actions", title: "Actions",
         onclick: (e) => openMenu(e.currentTarget, [...trackMenuItems(t), { icon: "arrow-left", label: "Close track", hint: "Esc", run: closeDetail }]) }, icon("more"))),
     lines.length ? h("div", { class: "tp-lines" }, lines) : null,
@@ -1668,6 +1675,38 @@ async function saveLoop() {
   cues.push({ slot: 0, start_ms: s.start_ms, end_ms: s.end_ms, label: null, auto: 0 });
   state.sel = null; state.loop = false; syncLoop();
   putCues(cues, `${s.bars}-bar loop saved`).catch(fail);
+}
+// Right-click on a pad: what can be done with that cue. A cue is a point or a loop; the menu turns one into the other.
+function cueMenu(at, cue) {
+  const g = effectiveGrid(state.current), bar = g?.period_ms ? bpb(g) * g.period_ms : 0, loop = cue.end_ms != null;
+  const change = (patch, message) => putCues(state.current.cues.map((c) => (c === cue ? { ...c, ...patch } : { ...c })), message).catch(fail);
+  const len = loop ? cue.end_ms - cue.start_ms : 0, dur = (state.current.duration || 0) * 1000;
+  openMenu(at, [
+    { head: `${loop ? "Loop" : "Hot cue"} ${PAD[cue.slot - 1]} · ${fmtMs(cue.start_ms)}${loop ? ` · ${loopBars(cue)} bars` : ""}` },
+    { icon: "pencil", label: cue.label ? `Rename “${cue.label}”` : "Name it", run: () => renameCue(cue) },
+    ...(loop ? [
+      { icon: "repeat", label: "Half as long", disabled: !bar || len < bar / 2, run: () => change({ end_ms: Math.round(cue.start_ms + len / 2) }, "Loop halved") },
+      { icon: "repeat", label: "Twice as long", disabled: cue.start_ms + len * 2 > dur, run: () => change({ end_ms: Math.round(cue.start_ms + len * 2) }, "Loop doubled") },
+      { label: "Keep the start only", title: "A hot cue at the loop's start, without the loop", run: () => change({ end_ms: null }, "Loop removed, cue kept") },
+    ] : bar ? [4, 8, 16].map((n) => ({ icon: "repeat", label: `Loop ${n} bars from here`, disabled: cue.start_ms + n * bar > dur,
+                                       run: () => change({ end_ms: Math.round(cue.start_ms + n * bar) }, `${n}-bar loop on ${PAD[cue.slot - 1]}`) })) : []),
+    "-",
+    { icon: "x", label: "Clear", danger: true, run: () => setCue(cue.slot, null).catch(fail) }]);
+}
+// Lock or unlock tracks (the server refuses changes to a locked track's grid, cues and mix points).
+async function setLock(ids, on) {
+  try {
+    for (const id of ids) await api(`/api/tracks/${id}`, { method: "PATCH", body: { locked: on ? 1 : 0 } });
+    toast(ids.length > 1 ? `${ids.length} tracks ${on ? "locked" : "unlocked"}` : on ? "Locked" : "Unlocked");
+    await loadTracks();
+    if (state.current && ids.includes(state.current.id)) await openTrack(state.current.id);
+  } catch (e) { fail(e); }
+}
+// The previous or next track of the list, in the open view (keys , and .): prepare one track after the other.
+function stepTrack(by) {
+  const i = state.view.findIndex((x) => x.id === state.current?.id), next = state.view[i + by];
+  if (i < 0 || !next) return toast(by < 0 ? "This is the first track of the list" : "This is the last track of the list");
+  openFocus(next.id);
 }
 // How many bars a saved loop spans on the track's grid.
 function loopBars(cue) {
@@ -2124,10 +2163,11 @@ function syncMarkers() {
     for (const [k] of MIX) if (t[k] != null) mark(sr, { start: t[k] / 1000, color: "rgba(242,242,242,0.6)", drag: false, resize: false });
   }
   // The selected section and the saved loops: translucent spans on every lane.
-  const spans = [...t.cues.filter((c) => !c.slot && c.end_ms > c.start_ms).map((c) => ({ a: c.start_ms, b: c.end_ms, color: "rgba(242,242,242,0.10)", label: c.label || "Loop" })),
+  const spans = [...t.cues.filter((c) => c.end_ms > c.start_ms).map((c) => ({ a: c.start_ms, b: c.end_ms,
+                    color: c.slot ? withAlpha(CUE_COLORS[c.slot - 1], 0.16) : "rgba(242,242,242,0.10)", label: c.slot ? "" : c.label || "Loop" })),
                  ...(state.sel ? [{ a: state.sel.start_ms, b: state.sel.end_ms, color: withAlpha(cssVar("--accent") || "#f0574c", 0.22), label: `${state.sel.bars} bars` }] : [])];
   const spanLabel = (s) => h("span", { style: `display:inline-block;font:600 10px var(--f-text);letter-spacing:.04em;padding:1px 5px;border-radius:2px;background:rgba(0,0,0,.55);color:#f2f2f2;margin:2px` }, s.label);
-  for (const s of spans) for (const r of [reg, ...(state.stemRegions || [])]) mark(r, { start: s.a / 1000, end: s.b / 1000, color: s.color, drag: false, resize: false, content: r === reg ? spanLabel(s) : undefined });
+  for (const s of spans) for (const r of [reg, ...(state.stemRegions || [])]) mark(r, { start: s.a / 1000, end: s.b / 1000, color: s.color, drag: false, resize: false, content: r === reg && s.label ? spanLabel(s) : undefined });
   if (g && g.period_ms > 0) {
     const down = "rgba(242,242,242,0.55)", beat = "rgba(242,242,242,0.16)";
     const beats = Math.floor((g.duration_ms - g.first_beat_ms) / g.period_ms) + 1;
@@ -3208,6 +3248,7 @@ addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "a") { e.preventDefault(); state.selected = new Set(state.view.map((t) => t.id)); renderTracks(); }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (state.current && e.key >= "1" && e.key <= "8") padPress(+e.key);
+  if (state.current && state.focus && (e.key === "," || e.key === ".")) { e.preventDefault(); return stepTrack(e.key === "," ? -1 : 1); }
   if (state.current && state.focus && state.sel && e.key === "Enter" && document.activeElement?.tagName !== "BUTTON") { e.preventDefault(); saveLoop(); }
   if (state.current && (e.key === "m" || e.key === "M")) addMemory(player.currentTime * 1000).catch(fail);
   if (state.current && state.focus && (e.key === "l" || e.key === "L")) toggleLoop();
