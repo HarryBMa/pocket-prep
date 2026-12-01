@@ -137,6 +137,17 @@ existing library carries over. Old MP3 stems are marked "not made" and need rema
   on_grid 0.25), so the test now expects ClubCraft's grid and tempo with no Pulse diagnostics and no disagreement. The
   3:4 rule itself is covered by `choose_grid_cross_check_rules` (made-up PULSE001 results).
 
+## Models (1 Dec 2026)
+- `src/models.rs`: each bundled file is looked for in every bundle folder (next to the exe, the app's Resources, the checkout's `models/`).
+  `models/manifest.json` in git pins `htdemucs.onnx` as published in release `models-htdemucs-1` (URL, size, SHA-256); CI rewrites it
+  for its own export. The download goes through `<name>.part`, continues a part file with an HTTP Range request, and renames only
+  when the hash matches. `cargo test the_pinned_stems_model -- --ignored` fetches the real file (174 MB).
+- `src/modelcheck.rs` (Settings > Models > Check, `/api/models/diagnostics`): runs htdemucs, the mood embedding, NEEDLE001, PULSE001,
+  MAP001 and RoFormer on 20 s of generated music through the job code, with no fallback, and keeps the backend, the time and the
+  full error. A model counts as working only after this.
+- `tests/fixtures/needle/mix.f32` and `stems.f16` (4 s of a MUSDB18-HQ song) are not in git: copy them from the NEEDLE001 package;
+  `needle::tests::matches_pytorch` says it was skipped without them.
+
 ## Card format decisions
 - Audio goes on the card as **16-bit PCM**: WAV by default, AIFF as a setting (`export_audio`), at 44.1 or
   48 kHz (other rates resampled), made from the same decode the analysis used (src/pcm.rs; task 1.9, 21 Nov:
@@ -215,8 +226,7 @@ for the practice mixer. Needs a GPU with Vulkan (Windows, Linux) or Metal (macOS
 never bundled) is fetched from Hugging Face by Settings, hash-checked and converted to a 350 MB f16 file. Cost: the release
 binary is about 87 MB instead of 39 MB (burn + wgpu + unwinding, see Cargo.toml: `panic = "abort"` had to go because GPU
 failures arrive as panics). VERIFIED here: download, SHA-256, conversion, the tiny model through the Vulkan path (software
-device), fallback to htdemucs, the app surviving a GPU failure. NOT verified: a real separation. This machine's software
-Vulkan can't allocate the 139 MB buffers the real model needs, so it was never run on a real GPU or on Windows / macOS.
+device), fallback to htdemucs, the app surviving a GPU failure. VERIFIED on a real GPU (1 Dec 2026, Windows, this PC's NVIDIA card through Vulkan): the 700 MB download, hash check and conversion, the model check (20 s in 8.3 s with loading), and a whole 4:38 track in 36 s with DKPRP's stem check "good" and the six-stem `.extra.flac` written. NOT verified: macOS (Metal).
 Windows installer: was ~301 MB (215 MB offline WebView2 runtime + 174 MB model); 0.6 ships the 2 MB
 WebView2 bootstrapper and fetches the model on request, with fat LTO and stripped symbols (see
 docs/DECK001_PRODUCT_SPEC.md §6 for the plan and what each step saved).
