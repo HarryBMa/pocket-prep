@@ -29,11 +29,13 @@ pub fn dir() -> PathBuf {
     config::data_dir().join("models")
 }
 
-/// The models folder in the app bundle (or `models/` in a development checkout).
-fn bundled() -> Option<PathBuf> {
+/// A model file or folder from the app bundle, or from `models/` in a development checkout. Each name is looked for
+/// in every folder: a development build has the small files next to the exe (Tauri copies its resources there) and
+/// the 174 MB model only in the checkout, so taking the first folder that has `htdemucs.json` hid the model.
+fn bundled(name: &str) -> Option<PathBuf> {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default();
     [exe_dir.join("models"), exe_dir.join("../Resources/models"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models")]
-        .into_iter().find(|d| d.join("htdemucs.json").exists())
+        .into_iter().map(|d| d.join(name)).find(|p| p.exists())
 }
 
 fn same_size(a: &Path, b: &Path) -> bool {
@@ -55,16 +57,13 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 pub fn prepare() -> Result<()> {
     let d = dir();
     std::fs::create_dir_all(&d)?;
-    if let Some(b) = bundled() {
-        for name in SMALL.iter().chain([STEMS_MODEL].iter()) {
-            let (from, to) = (b.join(name), d.join(name));
-            if from.exists() && !same_size(&from, &to) {
-                std::fs::copy(&from, &to).map_err(|e| anyhow!("copying {name} into the data folder: {e}"))?;
-            }
+    for name in SMALL.iter().chain([STEMS_MODEL].iter()) {
+        let to = d.join(name);
+        if let Some(from) = bundled(name).filter(|from| !same_size(from, &to)) {
+            std::fs::copy(&from, &to).map_err(|e| anyhow!("copying {name} into the data folder: {e}"))?;
         }
-        let ml = b.join("htdemucs.mlmodelc");
-        if ml.is_dir() { copy_dir(&ml, &d.join("htdemucs.mlmodelc"))?; }
     }
+    if let Some(ml) = bundled("htdemucs.mlmodelc").filter(|p| p.is_dir()) { copy_dir(&ml, &d.join("htdemucs.mlmodelc"))?; }
     std::env::set_var("CLUBCRAFT_MODELS", &d);
     Ok(())
 }
@@ -102,26 +101,53 @@ pub fn fetch() -> Result<i64> {
     }))
 }
 
+/// SHA-256 of a file, as lower-case hex.
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut f, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Download `url` to `to` through `<to>.part`, renamed only once the SHA-256 matches (so `to` is never a partial
+/// file). A `.part` left by a dropped connection or a closed app is continued with an HTTP Range request; Cancel and
+/// a wrong hash remove it.
 fn download(url: &str, sha: &str, expect: Option<u64>, to: &Path, progress: &dyn Fn(f64, &str), cancel: &dyn Fn() -> bool) -> Result<()> {
     progress(0.0, "Connecting");
-    let client = reqwest::blocking::Client::builder().timeout(None).build()?;
-    let mut r = client.get(url).send()?.error_for_status()?;
-    let total = r.content_length().or(expect).unwrap_or(0);
     let part = to.with_extension("part");
-    let mut f = std::fs::File::create(&part)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
+    // What an earlier try left: hash it, then ask only for the rest.
     let mut got = 0u64;
-    loop {
-        let n = r.read(&mut buf)?;
-        if n == 0 { break; }
-        if cancel() { drop(f); let _ = std::fs::remove_file(&part); bail!("Cancelled"); }
-        f.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        got += n as u64;
-        if total > 0 { progress((got as f64 / total as f64) * 0.98, &format!("{} of {} MB", got >> 20, total >> 20)); }
+    if let Ok(mut old) = std::fs::File::open(&part) {
+        loop {
+            let n = old.read(&mut buf)?;
+            if n == 0 { break; }
+            hasher.update(&buf[..n]);
+            got += n as u64;
+        }
     }
-    f.flush()?; drop(f);
+    if expect.is_some_and(|e| got > e) { got = 0; hasher = Sha256::new(); }   // longer than the model: not ours, start over
+    if got == 0 || expect != Some(got) {
+        let client = reqwest::blocking::Client::builder().timeout(None).build()?;
+        let mut req = client.get(url);
+        if got > 0 { req = req.header("Range", format!("bytes={got}-")); }
+        let mut r = req.send()?.error_for_status()?;
+        if got > 0 && r.status() != reqwest::StatusCode::PARTIAL_CONTENT { got = 0; hasher = Sha256::new(); }   // the server sent the whole file
+        let total = r.content_length().map(|n| n + got).or(expect).unwrap_or(0);
+        let mut f = std::fs::OpenOptions::new().create(true).write(true).append(got > 0).truncate(got == 0).open(&part)?;
+        loop {
+            // A dropped connection ends here with the error and keeps the part for the next try.
+            let n = r.read(&mut buf)?;
+            if n == 0 { break; }
+            if cancel() { drop(f); let _ = std::fs::remove_file(&part); bail!("Cancelled"); }
+            f.write_all(&buf[..n])?;
+            hasher.update(&buf[..n]);
+            got += n as u64;
+            if total > 0 { progress((got as f64 / total as f64) * 0.98, &format!("{} of {} MB", got >> 20, total >> 20)); }
+        }
+        f.flush()?;
+    }
     let hex = format!("{:x}", hasher.finalize());
     if hex != sha {
         let _ = std::fs::remove_file(&part);
@@ -130,4 +156,55 @@ fn download(url: &str, sha: &str, expect: Option<u64>, to: &Path, progress: &dyn
     progress(0.99, "Checking");
     std::fs::rename(&part, to)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// One HTTP exchange: serves `body`, honouring `Range: bytes=N-`, and hands back the request it got.
+    fn serve_once(body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m.onnx", l.local_addr().unwrap());
+        (url, std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut req = vec![];
+            let mut b = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") { s.read_exact(&mut b).unwrap(); req.push(b[0]); }
+            let req = String::from_utf8_lossy(&req).to_lowercase();
+            let from = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
+            let (status, rest) = match from { Some(n) => ("206 Partial Content", &body[n..]), None => ("200 OK", &body[..]) };
+            write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len()).unwrap();
+            s.write_all(rest).unwrap();
+            req
+        }))
+    }
+
+    #[test]
+    fn download_resumes_a_part_file_and_checks_the_hash() {
+        let dir = std::env::temp_dir().join(format!("dkprp_models_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("m.onnx");
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let sha = format!("{:x}", Sha256::digest(&body));
+        let quiet = |_: f64, _: &str| {};
+
+        // A third of the file is already here: only the rest is asked for, and the whole file's hash is checked.
+        std::fs::write(to.with_extension("part"), &body[..100_000]).unwrap();
+        let (url, server) = serve_once(body.clone());
+        download(&url, &sha, Some(body.len() as u64), &to, &quiet, &|| false).unwrap();
+        assert!(server.join().unwrap().contains("range: bytes=100000-"));
+        assert_eq!(std::fs::read(&to).unwrap(), body);
+        assert!(!to.with_extension("part").exists());
+
+        // A wrong hash keeps nothing: neither the file nor the part.
+        std::fs::remove_file(&to).unwrap();
+        let (url, server) = serve_once(body.clone());
+        let e = download(&url, &"0".repeat(64), Some(body.len() as u64), &to, &quiet, &|| false).unwrap_err();
+        server.join().unwrap();
+        assert!(e.to_string().contains("doesn't match"), "{e}");
+        assert!(!to.exists() && !to.with_extension("part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
