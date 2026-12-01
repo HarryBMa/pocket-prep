@@ -1248,15 +1248,17 @@ function renderDetail() {
   rating.addEventListener("change", () => saveField("rating", +rating.value));
 
   // Hot cues A-H in the DECK001 slot colours: click jumps (or sets at the playhead when empty);
-  // right-click, or × in Edit, clears.
-  const pads = h("div", { class: "pads", role: "group", "aria-label": "Hot cues (keys 1 to 8)" }, [...PAD].map((letter, i) => {
-    const cue = t.cues.find((c) => c.slot === i + 1);
-    const pad = h("button", { class: "pad" + (cue ? " set" : ""), style: `--cue:${CUE_COLORS[i]}`,
-                              title: cue ? `Jump to ${letter} (key ${i + 1}; right-click to clear)` : `Set ${letter} at the playhead (key ${i + 1})`,
-                              "aria-label": cue ? `Hot cue ${letter} at ${fmtMs(cue.start_ms)}` : `Set hot cue ${letter}` }, letter);
-    pad.addEventListener("click", () => { if (cue) player.currentTime = cue.start_ms / 1000; else setCue(i + 1, player.currentTime * 1000).catch(fail); });
+  // right-click, or × in Edit, clears. While a section is selected on the waveform the pads are "armed":
+  // a click (or key 1-8) puts the selection on that pad as a loop (padPress).
+  const pads = h("div", { class: "pads" + (state.sel ? " armed" : ""), role: "group", "aria-label": "Hot cues (keys 1 to 8)" }, [...PAD].map((letter, i) => {
+    const cue = t.cues.find((c) => c.slot === i + 1), loop = cue && cue.end_ms != null;
+    const pad = h("button", { class: "pad" + (cue ? " set" : "") + (loop ? " loop" : ""), style: `--cue:${CUE_COLORS[i]}`,
+                              title: state.sel ? `Put the selected ${state.sel.bars} bars on ${letter} as a loop (key ${i + 1})${cue ? `; replaces what ${letter} holds (undo brings it back)` : ""}`
+                                   : cue ? `Jump to ${letter}${loop ? " and select its loop" : ""} (key ${i + 1}; right-click to clear)` : `Set ${letter} at the playhead (key ${i + 1})`,
+                              "aria-label": state.sel ? `Put the selection on ${letter} as a loop` : cue ? `Hot ${loop ? "loop" : "cue"} ${letter} at ${fmtMs(cue.start_ms)}` : `Set hot cue ${letter}` }, letter);
+    pad.addEventListener("click", () => padPress(i + 1));
     pad.addEventListener("contextmenu", (e) => { e.preventDefault(); if (cue) setCue(i + 1, null).catch(fail); });
-    return h("div", { class: "pad-w" }, pad, h("span", { class: "pad-t" }, cue ? (cue.label || fmtMs(cue.start_ms)) : "–"),
+    return h("div", { class: "pad-w" }, pad, h("span", { class: "pad-t" }, cue ? (cue.label || (loop ? `${loopBars(cue)} bars` : fmtMs(cue.start_ms))) : "–"),
       cue && state.cueEdit ? h("button", { class: "pad-x", "aria-label": `Clear hot cue ${letter}`, title: "Clear", onclick: () => setCue(i + 1, null).catch(fail) }, "×") : null,
       cue && state.cueEdit ? h("button", { class: "pad-n", "aria-label": `Name hot cue ${letter}`, title: "Name this cue", onclick: () => renameCue(cue) }, "✎") : null);
   }));
@@ -1376,9 +1378,10 @@ function renderDetail() {
         h("span", { class: "sel-text", title: "Drag on the waveform to change it" }, h("b", {}, `${state.sel.bars || "—"} bars`), ` ${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}`),
         h("button", { class: "tb small", "aria-label": "Move the selection one bar earlier", title: "One bar earlier", onclick: () => nudgeSel(-1) }, "‹"),
         h("button", { class: "tb small", "aria-label": "Move the selection one bar later", title: "One bar later", onclick: () => nudgeSel(1) }, "›"),
-        h("button", { class: "tb small", "aria-pressed": String(!!state.loop), "aria-label": "Loop this section", title: "Loop this section (L)", onclick: toggleLoop }, icon("repeat", "ic sm")),
-        h("button", { class: "tb small", "aria-label": "Save as a loop", title: "Save as a loop (a memory cue with an end: the card carries it as a loop)", onclick: saveLoop }, icon("plus", "ic sm")),
-        h("button", { class: "tb small", "aria-label": "Make stems for this section only", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, icon("deck", "ic sm")),
+        h("button", { class: "tb small word", "aria-pressed": String(!!state.loop), title: "Hear it loop (L)", onclick: toggleLoop }, icon("repeat", "ic sm"), "Listen"),
+        h("button", { class: "tb small word", title: "Save as a loop without a pad (Enter): a memory cue with an end, which the card carries as a loop", onclick: saveLoop }, "Save loop"),
+        h("button", { class: "tb small word", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, "Stems"),
+        h("span", { class: "sel-hint" }, "or a pad / 1–8"),
         h("button", { class: "tb small", "aria-label": "Clear the selection", title: "Clear (Esc)", onclick: () => setSel(null) }, icon("x", "ic sm"))) : null,
       mixPill, gridPill, stemsCtl, practiceButton(), oscButton(),
       h("span", { class: "spacer" }),
@@ -1657,14 +1660,31 @@ function sectionChips(t) {
     cands.map((c) => h("button", { class: "chip" + (isSel(c.start_ms, c.end_ms) ? " on" : ""), style: `--k:${phraseColor(c.kind)}`, title: `${c.kind}: ${c.bars} bars from ${fmtMs(c.start_ms)}${c.quality != null ? ` · sung phrase, quality ${Math.round(c.quality * 100)} %` : ""}. Click to select`,
       onclick: () => setSel(c) }, h("i"), c.label)));
 }
+// Saved at once, without a name dialog: the toast has Undo, and Edit cues names it.
 async function saveLoop() {
   const s = state.sel;
   if (!s) return;
-  const name = await ask(`Name for this ${s.bars}-bar loop`, "", "Save");
-  if (name == null) return;
   const cues = state.current.cues.map((c) => ({ ...c }));
-  cues.push({ slot: 0, start_ms: s.start_ms, end_ms: s.end_ms, label: name || null, auto: 0 });
-  putCues(cues, `Loop saved${name ? ": " + name : ""}`).catch(fail);
+  cues.push({ slot: 0, start_ms: s.start_ms, end_ms: s.end_ms, label: null, auto: 0 });
+  state.sel = null; state.loop = false; syncLoop();
+  putCues(cues, `${s.bars}-bar loop saved`).catch(fail);
+}
+// How many bars a saved loop spans on the track's grid.
+function loopBars(cue) {
+  const g = effectiveGrid(state.current);
+  return g?.period_ms ? Math.max(1, Math.round((cue.end_ms - cue.start_ms) / (bpb(g) * g.period_ms))) : "—";
+}
+// A pad, clicked or pressed (1-8). With a section selected: the selection goes on the pad as a loop. Otherwise a set
+// pad jumps there (a loop is also selected, to hear or change it) and an empty one takes a cue at the playhead.
+function padPress(slot) {
+  const cue = state.current.cues.find((c) => c.slot === slot), s = state.sel;
+  if (s) {
+    state.sel = null; state.loop = false; syncLoop();
+    return setCue(slot, s.start_ms, s.end_ms).catch(fail);
+  }
+  if (!cue) return setCue(slot, player.currentTime * 1000).catch(fail);
+  player.currentTime = cue.start_ms / 1000;
+  if (cue.end_ms != null) setSel({ start_ms: cue.start_ms, end_ms: cue.end_ms, bars: loopBars(cue) });
 }
 function stemsForSel() {
   const s = state.sel, t = state.current;
@@ -1692,10 +1712,12 @@ async function renameCue(cue) {
   const cues = state.current.cues.map((c) => ({ ...c, label: c.slot === cue.slot && c.start_ms === cue.start_ms ? (name || null) : c.label }));
   putCues(cues, name ? `Cue named “${name}”` : "Cue name cleared").catch(fail);
 }
-function setCue(slot, ms) {
+// `endMs`: the pad holds a loop (a selection, already on bar lines, so it is not snapped again).
+function setCue(slot, ms, endMs) {
   const cues = state.current.cues.filter((c) => c.slot !== slot).map((c) => ({ ...c }));
-  if (ms != null) cues.push({ slot, start_ms: Math.round(snapToBeat(ms)), label: null, auto: 0 });
-  return putCues(cues, ms == null ? `Cleared hot cue ${PAD[slot - 1]}` : `Hot cue ${PAD[slot - 1]} set`);
+  if (ms != null && endMs != null) cues.push({ slot, start_ms: Math.round(ms), end_ms: Math.round(endMs), label: null, auto: 0 });
+  else if (ms != null) cues.push({ slot, start_ms: Math.round(snapToBeat(ms)), label: null, auto: 0 });
+  return putCues(cues, ms == null ? `Cleared ${PAD[slot - 1]}` : endMs != null ? `Loop on ${PAD[slot - 1]}` : `Hot cue ${PAD[slot - 1]} set`);
 }
 function addMemory(ms) {
   const cues = state.current.cues.map((c) => ({ ...c }));
@@ -3185,10 +3207,8 @@ addEventListener("keydown", (e) => {
   if (e.key === "Delete" && state.selected.size) removeSelected().catch(fail);
   if ((e.ctrlKey || e.metaKey) && e.key === "a") { e.preventDefault(); state.selected = new Set(state.view.map((t) => t.id)); renderTracks(); }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (state.current && e.key >= "1" && e.key <= "8") {
-    const slot = +e.key, cue = state.current.cues.find((c) => c.slot === slot);
-    cue ? (player.currentTime = cue.start_ms / 1000) : setCue(slot, player.currentTime * 1000).catch(fail);
-  }
+  if (state.current && e.key >= "1" && e.key <= "8") padPress(+e.key);
+  if (state.current && state.focus && state.sel && e.key === "Enter" && document.activeElement?.tagName !== "BUTTON") { e.preventDefault(); saveLoop(); }
   if (state.current && (e.key === "m" || e.key === "M")) addMemory(player.currentTime * 1000).catch(fail);
   if (state.current && state.focus && (e.key === "l" || e.key === "L")) toggleLoop();
   if (state.current && (e.key === "i" || e.key === "I")) setMixPoints({ mix_in_ms: Math.round(snapToBeat(player.currentTime * 1000)) });

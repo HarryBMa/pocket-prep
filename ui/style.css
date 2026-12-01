@@ -868,3 +868,10 @@ button.link { border: 0; background: none; padding: 0 4px 0 0; color: var(--acce
 .diag-row > .diag-err { color: var(--alert-text); overflow-wrap: anywhere; user-select: text; }
 #modelsDiag > .note { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .bad-text { color: var(--alert-text); font-weight: 600; }
+
+/* ── A section is selected: the pads take it as a loop, the actions are words ── */
+.pads.armed .pad { border: 1px solid var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.pads.armed .pad:not(.set) { color: var(--accent-text); }
+.pad.loop { border-radius: 20px; }   /* a pad that holds a loop is round */
+.tb.word { width: auto; padding: 0 8px; gap: 5px; font-size: 12.5px; white-space: nowrap; }
+.sel-hint { font-size: 12px; color: var(--ink-2); white-space: nowrap; padding: 0 4px; }
