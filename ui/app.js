@@ -2697,7 +2697,7 @@ async function pollJobs() {
   } else if (state.current && active.some((j) => j.track_id === state.current.id && j.kind === "stems")) {
     renderStemProgress();
   }
-  if ((state.models?.stems_model?.job || state.models?.roformer?.job) && $("#view-settings").classList.contains("active")) loadModels();
+  if ((state.models?.stems_model?.job || state.models?.roformer?.job || state.modelDiag?.job) && $("#view-settings").classList.contains("active")) loadModels();
   lastActive = active.length;
   pollTimer = setTimeout(pollJobs, active.length ? 1000 : 4000);
 }
@@ -3115,7 +3115,39 @@ function renderSystem() {
       : m && !m.present && !m.job ? h("span", { class: "row-btns" }, model, h("span", { class: "muted" }, "Until then, stems are made with NEEDLE001 (built in).")) : model,
     h("span", { class: "k" }, "Library and stems"), h("span", {}, s.data_dir || ""));
 }
-function loadModels() { return api("/api/models").then((m) => { state.models = m; renderSystem(); }).catch(() => {}); }
+// Settings > Models: one row per model. "Installed" is the file; "Runs" is the last check, which runs the model
+// on a test signal (src/modelcheck.rs). A failed check shows its error text in full.
+function renderModelDiag() {
+  const d = state.modelDiag;
+  if (!d) return;
+  const mb = (n) => n ? `${Math.round(n / 1e6)} MB` : "";
+  const runs = (m) => {
+    const c = m.check;
+    if (d.job) return h("span", { class: "muted" }, d.job.message === m.id ? "Checking…" : c ? (c.ok ? `${c.backend} · ${(c.ms / 1000).toFixed(1)} s` : "Failed") : "Waiting");
+    if (!m.installed) return h("span", { class: "muted" }, m.source === "not in this build" ? "Not in this build" : "Not installed");
+    if (!c) return h("span", { class: "muted" }, "Not checked yet");
+    return c.ok ? h("span", { class: "ok-text", title: c.detail }, icon("check", "ic sm"), `${c.backend} · ${(c.ms / 1000).toFixed(1)} s`)
+                : h("span", { class: "bad-text" }, "Failed");
+  };
+  const file = (m) => {
+    if (m.source !== "download") return m.source === "in the app" ? "In the app" : "";
+    if (!m.installed) return mb(m.bytes);
+    const sha = m.check?.sha256;
+    const whole = !sha ? "" : !m.pinned_sha256 ? " · hash not pinned in this build" : sha === m.pinned_sha256 ? " · hash matches" : " · HASH DIFFERS";
+    return mb(m.bytes) + whole;
+  };
+  // Two lines per model (the panel is narrow): name and whether it runs, then what it is for and its file.
+  const rows = d.models.map((m) => h("div", { class: "diag-row" },
+    h("b", {}, m.name), runs(m),
+    h("span", { class: "muted" }, [m.used_for, file(m)].filter(Boolean).join(" · ")),
+    m.check && !m.check.ok && m.installed && !d.job ? h("span", { class: "diag-err" }, m.check.error) : null));
+  $("#modelsDiag").replaceChildren(...rows, h("p", { class: "muted note" }, `Folder: ${d.dir}`));
+  $("#modelsCheck").disabled = !!d.job;
+  $("#modelsCheck").textContent = d.job ? "Checking…" : "Check";
+}
+function loadModelDiag() { return api("/api/models/diagnostics").then((d) => { state.modelDiag = d; renderModelDiag(); }).catch(() => {}); }
+$("#modelsCheck").addEventListener("click", () => api("/api/models/diagnostics", { body: {} }).then(() => { pollJobs(); loadModelDiag(); }).catch(fail));
+function loadModels() { loadModelDiag(); return api("/api/models").then((m) => { state.models = m; renderSystem(); }).catch(() => {}); }
 $("#settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target, v = {};

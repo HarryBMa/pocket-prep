@@ -24,6 +24,7 @@ mod jobs;
 mod library;
 mod meter;
 mod midi;
+mod modelcheck;
 mod models;
 mod player;
 mod pulse;
@@ -43,8 +44,7 @@ mod stems;
 mod suggest;
 mod transitions;
 mod vocals;
-#[cfg(test)]
-mod testaudio;
+mod testaudio;   // generated music: the tests, and the model check (modelcheck.rs)
 
 
 /// Bind 127.0.0.1:8765, or any free port if that's taken.

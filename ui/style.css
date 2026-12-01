@@ -861,3 +861,10 @@ button.link { border: 0; background: none; padding: 0 4px 0 0; color: var(--acce
 .sp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sp-chip { cursor: grab; touch-action: none; }
 .sp-chip.loop i, .sp-chip.sel i { background: var(--accent); }
+
+/* ── Settings > Models: the diagnostics table ─────────────────────────────── */
+.diag-row { display: grid; grid-template-columns: 1fr max-content; gap: 1px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.diag-row > .muted:nth-child(3), .diag-row > .diag-err { grid-column: 1 / -1; font-size: 12px; }
+.diag-row > .diag-err { color: var(--alert-text); overflow-wrap: anywhere; user-select: text; }
+#modelsDiag > .note { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.bad-text { color: var(--alert-text); font-weight: 600; }

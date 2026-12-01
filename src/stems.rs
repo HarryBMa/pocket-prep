@@ -385,6 +385,18 @@ fn run_engine(audio: &clubcraft_audio::AudioBuffer, engine: Engine, progress: &(
     Ok((sep.separate(audio, &mut report)?.stems, None, "htdemucs".to_string()))
 }
 
+/// One engine on `audio` (44.1 kHz stereo) through the code a stems job runs, with no fallback to another engine:
+/// the model check (modelcheck.rs). Returns the stems and what the engine ran on.
+pub(crate) fn self_test(engine: Engine, audio: &clubcraft_audio::AudioBuffer, cancel: &(dyn Fn() -> bool + Sync)) -> Result<(StemAudio, String)> {
+    if engine == Engine::Roformer {
+        return Ok((crate::roformer::separate(audio, &|_| {}, cancel)?.four, "GPU".to_string()));
+    }
+    let (out, _, _) = run_engine(audio, engine, &|_, _| {}, cancel)?;
+    let backend = if engine == Engine::Needle { "CPU".to_string() }
+                  else { SEPARATOR.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.backend_name().to_string()).unwrap_or_default() };
+    Ok((out, backend))
+}
+
 /// NEEDLE001's drum stem of the whole track, for PULSE001's drum-stem grid fallback (analysis.rs): from the track's
 /// stems file when NEEDLE001 made it for the whole track; with no stems file, the track is separated with NEEDLE001
 /// and the stems kept as any stems; stems from another model (or a range) are never replaced: NEEDLE001 then runs

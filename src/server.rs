@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use crate::db::{self, Row};
 use crate::export::usb;
-use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, models, mood, osc, oscpilot, player, roformer, sampler, sets, stems, transitions, vocals};
+use crate::{analysis, config, controllers, convert, deck_link, firmware, import, jobs, library, midi, modelcheck, models, mood, osc, oscpilot, player, roformer, sampler, sets, stems, transitions, vocals};
 
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -1157,6 +1157,7 @@ pub fn router() -> Router {
         .route("/api/controllers/{id}", get(controller_get).put(controller_put).delete(controller_delete))
         .route("/api/system", get(system))
         .route("/api/models", get(|| async { let mut s = models::status(); s["roformer"] = roformer::status(); Json(s) }).post(|| async { blocking(|| Ok(json!({"job": models::fetch()?}))).await }))
+        .route("/api/models/diagnostics", get(|| async { Json(modelcheck::diagnostics()) }).post(|| async { blocking(|| Ok(json!({"job": modelcheck::check()?}))).await }))
         .route("/api/models/roformer", post(|| async { blocking(|| Ok(json!({"job": roformer::fetch()?}))).await }))
         .route("/api/pick", post(pick))
         .fallback(static_file)

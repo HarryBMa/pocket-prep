@@ -48,7 +48,7 @@ use serde_json::{json, Value};
 use crate::{analysis, config, db, library, models, needle_vad, pulse_grid, pulse_map, stems};
 
 /// MAP001's weights, shipped inside the app and written to the models folder for the C++ to read.
-fn map_weights() -> Result<String> {
+pub(crate) fn map_weights() -> Result<String> {
     const BYTES: &[u8] = include_bytes!("../native/pulse/map001.pmw");
     let p = models::dir().join("map001.pmw");
     if std::fs::metadata(&p).map(|m| m.len()).ok() != Some(BYTES.len() as u64) {
