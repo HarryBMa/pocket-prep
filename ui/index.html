@@ -98,16 +98,14 @@
       </div>
     </div>
     <span class="spacer"></span>
-    <button class="tb" id="prepareAll" aria-label="Prepare everything" title="Prepare everything: analyse what isn't, make the stems each track's intent asks for, convert what won't play"><svg class="ic"><use href="#i-zap"/></svg><span class="nm">Prepare</span></button>
-    <button class="tb" id="jobsBtn" aria-haspopup="dialog" aria-controls="jobsPanel" aria-expanded="false" aria-label="Analysis queue" title="Analysis queue">
+    <!-- Prepare and its queue are one button: the ring is the progress, the panel has "Prepare everything" and the jobs -->
+    <button class="tb" id="jobsBtn" aria-haspopup="dialog" aria-controls="jobsPanel" aria-expanded="false" aria-label="Prepare: start it, and see the jobs" title="Prepare">
       <svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-bg" cx="12" cy="12" r="9"/><circle class="ring-fg" id="jobsRing" cx="12" cy="12" r="9" transform="rotate(-90 12 12)"/></svg>
-      <svg class="ic"><use href="#i-jobs"/></svg><span id="jobsDot" class="dot corner"></span><span id="jobsLabel" class="badge"></span></button>
+      <svg class="ic"><use href="#i-zap"/></svg><span class="nm">Prepare</span><span id="jobsDot" class="dot corner"></span><span id="jobsLabel" class="badge"></span></button>
     <button class="tb deck-pill" id="deckPill" title="DECK001"><svg class="ic"><use href="#i-deck"/></svg><span id="deckDot" class="dot corner"></span><span id="deckPillLabel" class="sr">Checking</span></button>
     <button class="tb" id="cardBtn" aria-pressed="true" aria-label="Show or hide the export card" title="Export card"><svg class="ic"><use href="#i-card"/></svg><span id="cardCount" class="badge"></span></button>
     <span class="tb-sep" aria-hidden="true"></span>
     <button class="tb primary" id="importBtn" aria-haspopup="menu" aria-label="Add music: a folder or files" title="Add music"><svg class="ic"><use href="#i-plus"/></svg></button>
-    <span class="tb-sep" aria-hidden="true"></span>
-    <button class="tb theme-btn" id="themeBtn" aria-label="Switch light or dark theme" title="Switch light or dark theme"><svg class="ic sun"><use href="#i-sun"/></svg><svg class="ic moon"><use href="#i-moon"/></svg></button>
     <div class="tabs" role="tablist" aria-label="More views">
       <button role="tab" class="tb" data-view="deck" aria-selected="false" aria-controls="view-deck" aria-label="Deck (Alt+3)" title="Deck (Alt+3)" tabindex="-1" hidden></button>
       <button role="tab" class="tb" data-view="sampler" aria-selected="false" aria-controls="view-sampler" aria-label="Sampler kits for DECK001 (Alt+5)" title="Sampler kits for DECK001 (Alt+5)" tabindex="-1"><svg class="ic"><use href="#i-grid"/></svg></button>
@@ -140,12 +138,12 @@
       <div class="lib">
         <div class="toolbar">
           <div class="chips" id="filters" role="group" aria-label="Filter">
-            <button data-filter="all" aria-pressed="true" aria-label="All tracks" title="All tracks"><svg class="ic sm"><use href="#i-library"/></svg></button>
-            <button data-filter="analysed" aria-pressed="false" aria-label="Analysed" title="Analysed"><svg class="ic sm"><use href="#i-check"/></svg></button>
-            <button data-filter="unanalysed" aria-pressed="false" aria-label="Not analysed" title="Not analysed"><svg class="ic sm"><use href="#i-dashed"/></svg></button>
-            <button data-filter="stems" aria-pressed="false" aria-label="With stems" title="With stems"><svg class="ic sm"><use href="#i-deck"/></svg></button>
-            <button data-filter="mixes" aria-pressed="false" id="mixesChip" aria-label="Mixes with the selected track" title="What follows the selected track: tempo, key, energy, level and clashes scored, best first"><svg class="ic sm"><use href="#i-shuffle"/></svg></button>
-            <button data-filter="attention" aria-pressed="false" class="attn" aria-label="Needs attention" title="Needs attention"><svg class="ic sm"><use href="#i-alert"/></svg><span id="attnCount" class="badge"></span></button>
+            <button data-filter="all" aria-pressed="true" aria-label="All tracks" title="All tracks"><svg class="ic sm"><use href="#i-library"/></svg><span class="nm">All</span></button>
+            <button data-filter="analysed" aria-pressed="false" aria-label="Analysed" title="Analysed"><svg class="ic sm"><use href="#i-check"/></svg><span class="nm">Analysed</span></button>
+            <button data-filter="unanalysed" aria-pressed="false" aria-label="Not analysed" title="Not analysed"><svg class="ic sm"><use href="#i-dashed"/></svg><span class="nm">Not analysed</span></button>
+            <button data-filter="stems" aria-pressed="false" aria-label="With stems" title="With stems"><svg class="ic sm"><use href="#i-deck"/></svg><span class="nm">With stems</span></button>
+            <button data-filter="mixes" aria-pressed="false" id="mixesChip" aria-label="Mixes with the selected track" title="What follows the selected track: tempo, key, energy, level and clashes scored, best first"><svg class="ic sm"><use href="#i-shuffle"/></svg><span class="nm">Mixes with</span></button>
+            <button data-filter="attention" aria-pressed="false" class="attn" aria-label="Needs attention" title="Needs attention"><svg class="ic sm"><use href="#i-alert"/></svg><span class="nm">Needs attention</span><span id="attnCount" class="badge"></span></button>
           </div>
           <div id="statusLib" class="lib-count">Loading library…</div>
           <div id="contextActions" class="context" aria-live="polite"></div>
@@ -240,7 +238,8 @@
     <!-- SETTINGS -->
     <section id="view-settings" class="view" role="tabpanel" aria-label="Settings">
       <div class="page">
-        <div class="page-head"><button class="tb" data-view="library" aria-label="Back to the library" title="Back (Esc)"><svg class="ic"><use href="#i-arrow-left"/></svg></button><h1>Settings</h1></div>
+        <div class="page-head"><button class="tb" data-view="library" aria-label="Back to the library" title="Back (Esc)"><svg class="ic"><use href="#i-arrow-left"/></svg></button><h1>Settings</h1><span class="spacer"></span>
+          <button class="tb theme-btn" id="themeBtn" aria-label="Switch light or dark theme" title="Switch light or dark theme"><svg class="ic sun"><use href="#i-sun"/></svg><svg class="ic moon"><use href="#i-moon"/></svg><span class="nm">Theme</span></button></div>
         <div class="settings-grid">
           <div>
             <form id="settingsForm" class="panel form">
@@ -326,7 +325,7 @@
 
 <div id="menu" class="menu" role="menu" hidden></div>
 <div id="jobsPanel" class="drawer" role="dialog" aria-label="Jobs" hidden>
-  <div class="drawer-head"><b>Jobs</b><span class="spacer"></span><button class="ghost small" id="clearJobs">Clear finished</button><button class="ghost small icon-btn" id="closeJobs" aria-label="Close jobs"><svg class="ic sm"><use href="#i-x"/></svg></button></div>
+  <div class="drawer-head"><b>Jobs</b><span class="spacer"></span><button class="primary small" id="prepareAll" title="Analyse what isn't, make the stems each track's intent asks for, convert what won't play">Prepare everything</button><button class="ghost small" id="clearJobs">Clear finished</button><button class="ghost small icon-btn" id="closeJobs" aria-label="Close jobs"><svg class="ic sm"><use href="#i-x"/></svg></button></div>
   <div id="jobsList"></div>
 </div>
 

@@ -87,8 +87,8 @@ function watchPractice() {
 function practiceButton() {
   if (!player.engine) return null;
   const s = player.snap, changed = s && (Math.abs(s.tempo - 1) > 0.004 || Math.abs(s.semitones - PRACTICE.ks) > 0.01 || s.click.on);
-  return h("button", { class: "tb" + (changed ? " lit" : ""), id: "practiceBtn", "aria-pressed": String(PRACTICE.open), "aria-label": "Practice: tempo, transpose, click, stem mixer",
-    title: changed ? "Practice (settings are not at their defaults)" : "Practice: tempo, transpose, click, stem mixer", onclick: togglePractice }, icon("sliders"));
+  return h("button", { class: "tb word" + (changed ? " lit" : ""), id: "practiceBtn", "aria-pressed": String(PRACTICE.open),
+    title: changed ? "Practice (settings are not at their defaults)" : "Practice: tempo, transpose, click, stem mixer", onclick: togglePractice }, icon("sliders", "ic sm"), "Practice");
 }
 
 function togglePractice(force) {

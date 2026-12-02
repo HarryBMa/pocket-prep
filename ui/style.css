@@ -550,7 +550,10 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 .conn-row { display: flex; align-items: center; gap: 8px; } .conn-row .spacer { flex: 1; }
 .pair-code b { font-family: var(--f-display); font-size: 18px; letter-spacing: .08em; margin: 0 2px; }
 .dev-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
-.settings-grid { display: grid; grid-template-columns: minmax(300px, 460px) minmax(0, 1fr); gap: 12px; align-items: start; }
+/* The settings fill the width: their panels flow into as many 340 px columns as fit, the history keeps the last third. */
+.settings-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 12px; align-items: start; }
+.settings-grid > div { columns: 340px 2; column-gap: 12px; }
+.settings-grid > div > * { break-inside: avoid; }
 .form fieldset { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .form legend { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; padding: 0; margin-bottom: 8px; }
 /* Label above its field, the field as wide as the panel (a long option no longer pushes a select out of it). */
@@ -638,10 +641,6 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
   .tp-tools { gap: 10px; }
 }
 .tp-meta .tp-mood { margin: 0; gap: 8px; }
-.pill-ctl.mix span { min-width: 0; }
-.mix-pt { width: auto !important; padding: 0 8px !important; gap: 5px; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; border-radius: 14px !important; }
-.mix-pt b { font-size: 10px; letter-spacing: .06em; color: var(--ink-3); }
-.mix-pt.own { color: var(--ink); } .mix-pt.own b { color: var(--ink); }
 /* Readiness ring (one per row) and the intent picker */
 .ready { width: 22px; height: 22px; display: block; }
 .ready.busy { animation: spin 2.4s linear infinite; }
@@ -728,7 +727,7 @@ body.file-over::after { content: "Drop to add music"; position: fixed; inset: 8p
 thead th[data-sort] { position: sticky; }
 .col-grip { position: absolute; top: 0; right: -3px; width: 8px; height: 100%; cursor: col-resize; z-index: 3; }
 .col-grip:hover, .col-grip:active { background: linear-gradient(to right, transparent 3px, var(--line-strong) 3px, var(--line-strong) 5px, transparent 5px); }
-@media (max-width: 1240px) { #prepareAll .nm { display: none; } #prepareAll { width: 40px; padding: 0; } }
+@media (max-width: 1240px) { #jobsBtn .nm { display: none; } }
 
 /* MIDI learn (Settings; ui/midi.js) */
 .small-print { font-size: 12px; max-width: 70ch; }
@@ -897,3 +896,17 @@ button.link { border: 0; background: none; padding: 0 4px 0 0; color: var(--acce
 .wstack:hover .wave-zoom, .wave-zoom:focus-within { opacity: 1; }
 .wave-zoom button { width: 24px; height: 24px; padding: 0; justify-content: center; border: 0; border-radius: 4px; background: rgba(0,0,0,.6); color: #f2f2f2; font-size: 15px; line-height: 1; }
 .wave-zoom button:hover { background: rgba(255,255,255,.22); }
+
+/* ── Cleanup (2 Dec 2026) ─────────────────────────────────────────────────── */
+/* The library filters are icons; the chosen one also says its name. */
+.chips button .nm { display: none; }
+.chips button[aria-pressed="true"] { width: auto; padding: 0 12px 0 9px; border-radius: 16px; gap: 6px; }
+.chips button[aria-pressed="true"] .nm { display: inline; font-size: 12.5px; font-weight: 500; }
+/* The playhead time, on the waveform. */
+.wave-ov.wave-time { left: 8px; bottom: 6px; min-width: 0; padding: 2px 6px; border-radius: 4px; background: rgba(0,0,0,.6); color: #f2f2f2; font-size: 12px; pointer-events: none; }
+.meta-read { display: flex; align-items: center; gap: 10px; height: 30px; font-size: 13px; color: var(--ink); }
+.fields .tp-mood { margin: 0; } .fields .intent-sel { height: auto; border-radius: var(--r-s, 6px); }
+/* The open track has its own waveform, time and title: the bar under it keeps the transport and the volume. */
+.app.focus .pv-art, .app.focus .pv-id { display: none; }
+.app.focus .seek, .app.focus .pv-time { visibility: hidden; }
+.page-head .theme-btn { width: auto; padding: 0 10px; gap: 6px; } .page-head .theme-btn .ic { position: static; }

@@ -1261,7 +1261,7 @@ function renderDetail() {
                               "aria-label": state.sel ? `Put the selection on ${letter} as a loop` : cue ? `Hot ${loop ? "loop" : "cue"} ${letter} at ${fmtMs(cue.start_ms)}` : `Set hot cue ${letter}` }, letter);
     pad.addEventListener("click", () => padPress(i + 1));
     pad.addEventListener("contextmenu", (e) => { e.preventDefault(); if (cue) cueMenu(e, cue); });
-    return h("div", { class: "pad-w" }, pad, h("span", { class: "pad-t" }, cue ? (cue.label || (loop ? `${loopBars(cue)} bars` : fmtMs(cue.start_ms))) : "–"),
+    return h("div", { class: "pad-w" }, pad, h("span", { class: "pad-t" }, cue ? (cue.label || (loop ? `${loopBars(cue)} bars` : fmtMs(cue.start_ms))) : ""),
       cue && state.cueEdit ? h("button", { class: "pad-x", "aria-label": `Clear hot cue ${letter}`, title: "Clear", onclick: () => setCue(i + 1, null).catch(fail) }, "×") : null,
       cue && state.cueEdit ? h("button", { class: "pad-n", "aria-label": `Name hot cue ${letter}`, title: "Name this cue", onclick: () => renameCue(cue) }, "✎") : null);
   }));
@@ -1325,17 +1325,8 @@ function renderDetail() {
         title: t.grid_ok_at ? "Beat grid confirmed by you. Click to take that back" : "I listened: the grid is right", onclick: () => saveField("grid_ok_at", t.grid_ok_at ? null : Date.now() / 1000) }, icon("check", "ic sm")),
       h("button", { class: "tb small", "aria-label": "Back to the analysis grid", title: "Back to the analysis grid: drops your nudges and fixes", onclick: gridReset }, icon("refresh", "ic sm")))
     : h("span", { class: "muted", title: "The beat grid appears after analysis" }, icon("nudge", "ic sm"));
-  // Mix in / out: where this track enters and leaves a mix. Analysed by default (hollow), yours once you set them
-  // (I / O at the playhead, or a click on the readout to jump there). The card gets them for the deck's autopilot.
-  const mixBtn = (k, name, key) => {
-    const own = !t[`${k}_auto`], v = t[k];
-    return h("button", { class: "mix-pt" + (own ? " own" : ""), title: v == null ? `No ${name.toLowerCase()} point yet. Press ${key} to set it at the playhead` : `Mix ${name.toLowerCase()} at ${fmtMs(v)} (${own ? "yours" : "analysed"}). Click to jump; ${key} sets it at the playhead`,
-      "aria-label": `Mix ${name.toLowerCase()} ${v == null ? "not set" : "at " + fmtMs(v)}${own ? ", set by you" : ""}`, onclick: () => { if (v != null) player.currentTime = v / 1000; } },
-      h("b", {}, name), v == null ? "–" : fmtMs(v));
-  };
-  const mixPill = h("div", { class: "pill-ctl mix", role: "group", "aria-label": "Mix in and mix out points" }, icon("arrow-right", "ic sm"),
-    mixBtn("mix_in_ms", "IN", "I"), mixBtn("mix_out_ms", "OUT", "O"),
-    (!t.mix_in_ms_auto || !t.mix_out_ms_auto) ? h("button", { class: "tb small", "aria-label": "Back to the analysed mix points", title: "Back to the analysed mix points", onclick: () => setMixPoints({ mix_in_ms: null, mix_out_ms: null }) }, icon("refresh", "ic sm")) : null);
+  // Mix in / out have no control here: they are the IN and OUT flags on the waveform (syncMarkers). Drag a flag, or
+  // press I / O at the playhead; right-click a flag for the analysed point. The card gets them for the deck's autopilot.
   const lines = [splitSuggestion(t),
     why.length ? h("div", { class: "warn-line" }, icon("alert", "ic sm"), h("span", {}, why.join(" · "), t.deck_problem ? ". The original is still exported (CDJs play it)." : ""),
       t.deck_problem ? h("button", { class: "small", onclick: () => convertForDeck([t.id]), title: "Makes a 16-bit FLAC copy for the deck. The original stays as it is." }, "Convert for the deck") : null) : null,
@@ -1356,9 +1347,7 @@ function renderDetail() {
         h("div", { class: "tp-title", title: t.path }, t.title || ""),
         h("div", { class: "tp-artist" }, t.artist || "Unknown artist")),
       h("div", { class: "tp-meta" },
-        t.bpm ? h("b", { title: "BPM" }, fmtBpm(t.bpm)) : null, keyEl, moodPicker(t), energyBars(t.energy),
-        intentPicker(t),
-        t.lufs != null ? h("span", { class: "muted", title: `${t.lufs.toFixed(1)} LUFS. The export writes ${fmtGain(t)} for the deck (target ${state.settings?.target_lufs ?? -9} LUFS).` }, `${t.lufs.toFixed(1)} LUFS`) : null,
+        t.bpm ? h("b", { title: "BPM" }, fmtBpm(t.bpm)) : null, keyEl,
         h("span", { class: "muted", title: "Length" }, fmtTime(t.duration))),
       // Checked a track? Lock it: its grid, cues and mix points then refuse changes (the server refuses, not only the page).
       h("button", { class: "tb word lock-btn", "aria-pressed": String(!!t.locked),
@@ -1372,10 +1361,10 @@ function renderDetail() {
     state.oscOpen ? oscSec : null,                         // show automation lanes, on the waveform's time axis
     sectionChips(t),
     t.sections?.length ? h("div", { class: "phrases", role: "group", "aria-label": "Sections and phrases" }, t.sections.map((s) => h("button", { class: "phrase", style: `flex:${Math.max(1, s.end_ms - s.start_ms)} 1 0`,
-        title: `${s.kind} at ${fmtMs(s.start_ms)}${s.bars ? ` · ${s.bars} bars` : ""}`, onclick: () => { player.currentTime = s.start_ms / 1000; } },
+        title: `${s.kind} at ${fmtMs(s.start_ms)}${s.bars ? ` · ${s.bars} bars` : ""}. Click to go there and select it`,
+        onclick: () => { player.currentTime = s.start_ms / 1000; const sel = snapSel(s.start_ms, s.end_ms); if (sel && sel.bars >= 4) setSel({ ...sel, kind: s.kind }); } },
       h("i", { style: `background:${phraseColor(s.kind)}` }), h("b", {}, s.kind)))) : null,
     h("div", { class: "tp-tools" },
-      h("span", { class: "wave-time", id: "waveTime", "aria-hidden": "true" }, waveTimeText()),
       pads,
       h("button", { class: "tb", "aria-pressed": String(!!state.cueEdit), "aria-label": "Edit cues: clear or name them, memory cues", title: "Edit cues",
         onclick: () => { state.cueEdit = !state.cueEdit; renderDetail(); } }, icon("pencil")),
@@ -1388,16 +1377,20 @@ function renderDetail() {
         h("button", { class: "tb small word", title: `Make stems for this section only (${fmtMs(state.sel.start_ms)}–${fmtMs(state.sel.end_ms)}, with context; silence elsewhere)`, onclick: stemsForSel }, "Stems"),
         h("button", { class: "tb small", "aria-label": "Clear the selection", title: "Clear (Esc)", onclick: () => setSel(null) }, icon("x", "ic sm"))) : null,
       // While a section is selected the row is about that section: the mix points and grid tools step aside.
-      state.sel ? null : mixPill, state.sel ? null : gridPill, stemsCtl, practiceButton(), oscButton(),
+      state.sel ? null : gridPill, stemsCtl,
       h("span", { class: "spacer" }),
-      h("button", { class: "tb", "aria-pressed": String(!!state.detailsOpen), "aria-label": "Track details: tags, rating, phrases, why this mood", title: "Track details",
-        onclick: () => { state.detailsOpen = !state.detailsOpen; renderDetail(); } }, icon("info"))),
+      practiceButton(), oscButton(),
+      h("button", { class: "tb word", "aria-pressed": String(!!state.detailsOpen), title: "Tags, rating, mood, how you'll use the track, loudness, phrases",
+        onclick: () => { state.detailsOpen = !state.detailsOpen; renderDetail(); } }, icon("info", "ic sm"), "Details")),
     state.cueEdit ? memList : null,
     state.detailsOpen ? h("div", { class: "details" },
       h("div", { class: "fields" },
         field("Title", "title"), field("Artist", "artist"), field("Album", "album"),
         field("Genre", "genre"), field("BPM", "bpm", "number"), field("Year", "year", "number"),
-        h("label", {}, "Colour", color), h("label", {}, "Rating", rating), field("Comment", "comment")),
+        h("label", {}, "Colour", color), h("label", {}, "Rating", rating), field("Comment", "comment"),
+        h("label", {}, "Mood", moodPicker(t) || h("span", { class: "muted" }, "After analysis")), h("label", {}, "Prepared as", intentPicker(t)),
+        h("label", {}, "Energy and loudness", h("span", { class: "meta-read" }, energyBars(t.energy),
+          t.lufs != null ? h("span", { title: `The export writes ${fmtGain(t)} for the deck (target ${state.settings?.target_lufs ?? -9} LUFS).` }, `${t.lufs.toFixed(1)} LUFS`) : null))),
       moodWhy(t),
       ph ? h("dl", { class: "kv", style: "margin-top:10px" },
         h("dt", {}, "First downbeat"), h("dd", {}, fmtMs(ph.first_downbeat_ms)),
@@ -1651,7 +1644,9 @@ function candidates(t) {
 }
 function sectionChips(t) {
   const saved = t.cues.filter((c) => !c.slot && c.end_ms > c.start_ms).sort((a, b) => a.start_ms - b.start_ms);
-  const cands = candidates(t).filter((c) => !saved.some((s) => Math.abs(s.start_ms - c.start_ms) < 500 && Math.abs(s.end_ms - c.end_ms) < 500));
+  const sections = new Set((t.sections || []).map((s) => s.kind));
+  const cands = candidates(t).filter((c) => !sections.has(c.kind) && !saved.some((s) => Math.abs(s.start_ms - c.start_ms) < 500 && Math.abs(s.end_ms - c.end_ms) < 500))
+    .sort((a, b) => a.start_ms - b.start_ms);
   if (!saved.length && !cands.length) return null;
   const isSel = (a, b) => state.sel && Math.abs(state.sel.start_ms - a) < 50 && Math.abs(state.sel.end_ms - b) < 50;
   return h("div", { class: "chips-row", role: "group", "aria-label": "Sections" },
@@ -1659,8 +1654,11 @@ function sectionChips(t) {
       h("button", { class: "chip-main", title: `Saved loop ${fmtMs(c.start_ms)}–${fmtMs(c.end_ms)}. Click to select it`, onclick: () => setSel(snapSel(c.start_ms, c.end_ms) || { start_ms: c.start_ms, end_ms: c.end_ms, bars: 0 }) },
         icon("repeat", "ic sm"), c.label || "Loop"),
       h("button", { class: "chip-x", "aria-label": `Delete loop ${c.label || ""}`, title: "Delete this loop", onclick: () => removeMemory(c).catch(fail) }, icon("x", "ic sm")))),
-    cands.map((c) => h("button", { class: "chip" + (isSel(c.start_ms, c.end_ms) ? " on" : ""), style: `--k:${phraseColor(c.kind)}`, title: `${c.kind}: ${c.bars} bars from ${fmtMs(c.start_ms)}${c.quality != null ? ` · sung phrase, quality ${Math.round(c.quality * 100)} %` : ""}. Click to select`,
-      onclick: () => setSel(c) }, h("i"), c.label)));
+    cands.length ? h("button", { class: "chip", "aria-haspopup": "menu", title: "Sung and instrumental parts found in the stems. Pick one to select it, then put it on a pad",
+      onclick: (e) => openMenu(e.currentTarget, [{ head: "Found in the stems" },
+        ...cands.map((c) => ({ label: `${c.kind} · ${c.bars} bars`, hint: fmtMs(c.start_ms), checked: isSel(c.start_ms, c.end_ms),
+          title: c.quality != null ? `Sung phrase, quality ${Math.round(c.quality * 100)} %` : null, run: () => { player.currentTime = c.start_ms / 1000; setSel(c); } }))]) },
+      icon("deck", "ic sm"), `Vocal and instrumental parts (${cands.length})`) : null);
 }
 // Saved at once, without a name dialog: the toast has Undo, and Edit cues names it.
 async function saveLoop() {
@@ -1685,6 +1683,7 @@ function waveOverlays() {
         { label: "As analysed", checked: !own, run: () => saveField("beats_per_bar", null) },
         ...[3, 4, 6].map((k) => ({ label: `${k}/4`, checked: own && n === k, run: () => saveField("beats_per_bar", k) }))]) }, `${n}/4`));
   }
+  waveStack.append(h("span", { class: "wave-ov wave-time", id: "waveTime", "aria-hidden": "true" }, waveTimeText()));
   waveStack.append(h("span", { class: "wave-ov wave-zoom", role: "group", "aria-label": "Waveform zoom" },
     h("button", { "aria-label": "Zoom out", title: "Zoom out", onclick: () => zoomWave(0.5) }, "−"),
     h("button", { "aria-label": "Zoom in", title: "Zoom in", onclick: () => zoomWave(2) }, "+")));
@@ -1754,7 +1753,7 @@ async function setMixPoints(fields) {
     const what = Object.entries(fields).map(([k, v]) => `${k === "mix_in_ms" ? "Mix in" : "Mix out"} ${v == null ? "analysed" : "at " + fmtMs(v)}`).join(", ");
     toast(what, r.undo);
     await openTrack(t.id);
-  } catch (e) { fail(e); }
+  } catch (e) { fail(e); syncMarkers(); }   // a refused move (locked track): the flag goes back
 }
 // Cue names live in DKPRP (the pads, the waveform) and go to the deck as hints in POCKETDECK/analysis; the rekordbox files
 // have no field for them.
@@ -2207,7 +2206,12 @@ function syncMarkers() {
     if (t[k] == null) continue;
     const own = !t[`${k}_auto`];
     const label = h("span", { style: `display:inline-block;font:600 10px var(--f-text);letter-spacing:.04em;padding:0 4px;border-radius:0 2px 2px 0;${own ? "background:#f2f2f2;color:#111112" : "border:1px solid #f2f2f2;color:#f2f2f2;background:rgba(0,0,0,.5)"}` }, name);
-    mark(reg, { start: t[k] / 1000, color: own ? "#f2f2f2" : "rgba(242,242,242,0.6)", content: label, drag: false, resize: false });
+    label.title = `Mix ${name.toLowerCase()} at ${fmtMs(t[k])} (${own ? "yours" : "analysed"}). Drag to move it${own ? "; right-click for the analysed point" : ""}`;
+    label.style.cursor = "ew-resize";
+    const r = reg.addRegion({ id: `x-${++markSeq}`, start: t[k] / 1000, color: own ? "#f2f2f2" : "rgba(242,242,242,0.6)", content: label, drag: !t.locked, resize: false });
+    r.on("update-end", () => setMixPoints({ [k]: Math.round(snapToBeat(r.start * 1000)) }));
+    label.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation();
+      openMenu(e, [{ head: `Mix ${name.toLowerCase()} · ${fmtMs(t[k])}` }, { icon: "refresh", label: "Back to the analysed point", disabled: !own, run: () => setMixPoints({ [k]: null }) }]); });
   }
 }
 
@@ -2308,10 +2312,10 @@ function saveLanesSoon(message) { clearTimeout(osc.saveT); osc.saveT = setTimeou
 // The tool-row button that opens and closes the section (remembered on this computer).
 function oscButton() {
   const n = osc.trackId === state.current?.id ? osc.lanes.length : 0;
-  return h("button", { class: "tb", "aria-pressed": String(!!state.oscOpen), "aria-label": `Show automation: OSC lanes${n ? ` (${n})` : ""}`,
+  return h("button", { class: "tb word", "aria-pressed": String(!!state.oscOpen),
                        title: `Show automation: OSC lanes for lights and visuals${n ? ` (${plural(n, "lane")})` : ""}`,
                        onclick: () => { state.oscOpen = !state.oscOpen; try { localStorage.setItem("oscOpen", state.oscOpen ? "1" : "0"); } catch {} renderDetail(); } },
-    icon("zap"), n ? h("span", { class: "tb-count" }, String(n)) : null);
+    icon("zap", "ic sm"), n ? `Automation (${n})` : "Automation");
 }
 function renderOsc() {
   const t = state.current;
@@ -2759,7 +2763,7 @@ async function pollJobs() {
   $("#jobsLabel").textContent = active.length ? String(active.length) : "";
   const prog = running.length ? running.reduce((a, j) => a + (j.progress || 0), 0) / running.length : 0;
   $("#jobsRing").style.strokeDasharray = `${(prog * 56.6).toFixed(1)} 56.6`;
-  $("#jobsBtn").title = !active.length ? "No jobs running"
+  $("#jobsBtn").title = !active.length ? "Prepare: analyse, make stems, convert. Nothing is running"
     : [running.length ? `${running.length} running` : null, active.length - running.length ? `${active.length - running.length} queued` : null].filter(Boolean).join(" · ");
   if (!$("#jobsPanel").hidden) renderJobs();
   renderInlineJobs();
